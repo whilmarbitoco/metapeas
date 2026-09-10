@@ -165,5 +165,7 @@ assert_exit_code 0 $exit_code "Base64 flag run without error"
 assert_contains "$output" "Base64-encoded CTF flag" "Base64-encoded flag detected"
 assert_contains "$output" "picoCTF{the_m3tadata_1s_modified}" "Decoded flag value surfaced"
 assert_contains "$output" "Encoded: cGljb0NURnt0aGVfbTN0YWRhdGFfMXNfbW9kaWZpZWR9" "Encoded token shown as evidence"
+assert_contains "$output" "→ $TMP/b64/license.txt
+     → picoCTF{the_m3tadata_1s_modified}" "Recap shows path first, then arrow + content"
 
 test_suite_end

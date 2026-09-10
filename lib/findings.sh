@@ -573,8 +573,8 @@ finding_recap() {
       fi
       tgt="${row%%|*}"
       tok="${row#*|}"
-      printf '  %s%s%s %s\n' "$CLR_ARROW" "→" "$RESET" "$(_evidence_highlight_line "$tok")"
-      printf '     %s%s%s\n' "$DIM" "$tgt" "$RESET"
+      printf '  %s%s%s %s\n' "$CLR_ARROW" "→" "$RESET" "$tgt"
+      printf '     %s%s%s %s\n' "$CLR_ARROW" "→" "$RESET" "$(_evidence_highlight_line "$tok")"
     done
   else
     log_dim "No high-signal secret strings surfaced by the juicy scan."
