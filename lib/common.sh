@@ -163,6 +163,8 @@ file_magic() {
     52617221*)          echo "RAR" ;;
     377abcaf271c*)      echo "7Z" ;;
     1f8b*)              echo "GZIP" ;;
+    425a683031*)        echo "BZ2" ;;
+    28b52ffd*)          echo "ZSTD" ;;
     fd377a585a00*)      echo "XZ" ;;
     52415220312e376a*)  echo "RAR5" ;;
     00000100*)          echo "ICO" ;;

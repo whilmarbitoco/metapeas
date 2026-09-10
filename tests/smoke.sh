@@ -136,5 +136,24 @@ assert_contains "$output" "Cloud/API key" "AWS AKIA key detected"
 # ─── Test 18: --no-juice disables pattern scan ──────────────────────────────
 output=$("$ROOT/metapeas" --no-color --no-juice "$TMP/juicy" 2>&1)
 assert_not_contains "$output" "Juicy strings: CTF flag" "--no-juice disables CTF flag scan"
+assert_not_contains "$output" "JUICY STRINGS FOUND" "--no-juice suppresses recap section"
+
+# ─── Test 19: Sneak-peek evidence (Matched:/Context: + grep-style highlight + recap) ──
+mkdir -p "$TMP/juicyh"
+printf 'export PASSWORD=hunter2secret APP=tool picoCTF{sneak_peek_flag}\n' > "$TMP/juicyh/ctx.txt"
+output=$(FORCE_COLOR=1 "$ROOT/metapeas" "$TMP/juicyh" 2>&1)
+exit_code=$?
+assert_exit_code 0 $exit_code "Sneak-peek run without error"
+assert_contains "$output" "Matched: " "Evidence shows Matched: token"
+assert_contains "$output" "Context: 1:export " "Evidence shows Context: line (grep-style peek)"
+assert_contains "$output" $'\033[31m' "HIGH-signal token (flag) highlighted red"
+assert_contains "$output" $'\033[33m' "lower-signal token (password) highlighted yellow"
+assert_contains "$output" "JUICY STRINGS FOUND" "Recap section rendered"
+assert_contains "$output" "picoCTF{sneak_peek_flag}" "Recap contains surfaced flag"
+
+# ─── Test 20: Sneak-peek is color-clean under --no-color ────────────────────
+output=$("$ROOT/metapeas" --no-color "$TMP/juicyh" 2>&1)
+assert_not_contains "$output" $'\033[' "No ANSI color codes anywhere with --no-color"
+assert_contains "$output" "Context: 1:export PASSWORD=hunter2secret APP=tool picoCTF{sneak_peek_flag}" "Context peek still visible without colors"
 
 test_suite_end

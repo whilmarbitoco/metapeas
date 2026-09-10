@@ -169,6 +169,14 @@ _juicy_cache() {
 }
 
 # ─── Findings ───────────────────────────────────────────────────────────────
+# First cache line (strings index + full text) that contains the hit — the
+# grep-style "sneak peek" context around a matched secret.
+_juicy_context_line() {
+  local cache="$1" hit="$2"
+  [[ -r "$cache" ]] || return 1
+  grep -aFn -m1 -F -- "$hit" "$cache" 2>/dev/null || return 1
+}
+
 _juicy_emit() {
   local sev="$1" cat="$2" label="$3" f="$4" module="$5"
   shift 5
@@ -177,9 +185,17 @@ _juicy_emit() {
 
   local -a ev=()
   ev+=( --evidence "Pattern: ${label} (module: ${module})" )
-  local line
+  local line ctx_mode=0
   for line in "$@"; do
-    ev+=( --evidence "$line" )
+    if [[ "$line" == "--" ]]; then
+      ctx_mode=1
+      continue
+    fi
+    if (( ctx_mode )); then
+      ev+=( --evidence "Context: ${line}" )
+    else
+      ev+=( --evidence "Matched: ${line}" )
+    fi
   done
 
   local rec1
@@ -260,7 +276,7 @@ juicy_scan() {
   groups=$(_juicy_groups_for "$module")
 
   local matched=0 high=0
-  local group re sev cat label hits lines cap
+  local group re sev cat label hits lines cap ctx
   cap=8
   [[ "$MODE" == "quick" ]] && cap=5
 
@@ -278,11 +294,24 @@ juicy_scan() {
       [[ "$sev" == "HIGH" ]] && high=$((high + 1))
 
       lines=()
+      ctx=()
+      local nctx=0 hit ctxline
       while IFS= read -r line; do
-        [[ -n "$line" ]] && lines+=( "${line:0:160}" )
+        [[ -n "$line" ]] || continue
+        lines+=( "${line:0:160}" )
+        if (( nctx < 3 )); then
+          if ctxline=$(_juicy_context_line "$cache" "$line"); then
+            ctx+=( "${ctxline:0:200}" )
+            nctx=$((nctx + 1))
+          fi
+        fi
       done <<< "$hits"
 
-      _juicy_emit "$sev" "$cat" "$label" "$f" "$module" "$cache" "${lines[@]}"
+      if (( ${#ctx[@]} )); then
+        _juicy_emit "$sev" "$cat" "$label" "$f" "$module" "$cache" "${lines[@]}" "--" "${ctx[@]}"
+      else
+        _juicy_emit "$sev" "$cat" "$label" "$f" "$module" "$cache" "${lines[@]}"
+      fi
     fi
   done
 
@@ -315,3 +344,16 @@ juicy_scan() {
     check_result_none "Juicy patterns ($module)"
   fi
 }
+
+# ─── Render-time Highlight Regex ────────────────────────────────────────────
+# Union of every juicy group pattern, consumed by _evidence_highlight_line()
+# in lib/findings.sh so evidence lines get grep-style highlighting.
+JUICY_HL_RE=""
+for _juice_hl_group in "${!JUICY_GROUP_RE[@]}"; do
+  [[ -n "${JUICY_GROUP_RE[$_juice_hl_group]:-}" ]] || continue
+  if [[ -n "$JUICY_HL_RE" ]]; then
+    JUICY_HL_RE="${JUICY_HL_RE}|${JUICY_GROUP_RE[$_juice_hl_group]}"
+  else
+    JUICY_HL_RE="${JUICY_GROUP_RE[$_juice_hl_group]}"
+  fi
+done

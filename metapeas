@@ -146,6 +146,11 @@ if ! (( JSON )); then
   finding_priority_queue
 fi
 
+# ─── Output Juicy Secret Recap (grep-style cheat-sheet) ─────────────────────
+if ! (( JSON )); then
+  finding_recap
+fi
+
 # ─── Finalize ───────────────────────────────────────────────────────────────
 if (( JSON )); then
   report_json_findings_start

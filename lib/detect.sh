@@ -97,7 +97,7 @@ _cross_validate() {
 
   # Priority: magic bytes > file command > extension
   case "$magic" in
-    ZIP|PNG|JPEG|ELF|PE|RAR|7Z|GZIP|XZ|GIF|ICO|MKV|PDF|OLE|SQLITE|LZMA)
+    ZIP|PNG|JPEG|ELF|PE|RAR|7Z|GZIP|BZ2|ZSTD|XZ|GIF|ICO|MKV|PDF|OLE|SQLITE|LZMA)
       echo "$(_magic_to_type "$magic")" ;;
     UNKNOWN)
       # Fall back to file command
@@ -126,6 +126,8 @@ _magic_to_type() {
     RAR)         echo "archive" ;;
     7Z)          echo "archive" ;;
     GZIP)        echo "archive" ;;
+    BZ2)         echo "archive" ;;
+    ZSTD)        echo "archive" ;;
     XZ)          echo "archive" ;;
     GIF)         echo "image" ;;
     ICO)         echo "image" ;;
@@ -200,28 +202,19 @@ run_target() {
       --recommend "Check for other renamed files in the same location"
   fi
 
-  # Dispatch to playbook
-  case "$type" in
-    disk)        _playbook_dispatch "$target" "disk" ;;
-    pcap)        _playbook_dispatch "$target" "pcap" ;;
-    image)       _playbook_dispatch "$target" "image" ;;
-    audio)       _playbook_dispatch "$target" "audio" ;;
-    video)       _playbook_dispatch "$target" "video" ;;
-    archive)     _playbook_dispatch "$target" "archive" ;;
-    document)    _playbook_dispatch "$target" "document" ;;
-    memory)      _playbook_dispatch "$target" "memory" ;;
-    executable)  _playbook_dispatch "$target" "executable" ;;
-    database)    _playbook_dispatch "$target" "database" ;;
-    *)           playbook_unknown "$target" "$(identify_file "$target")" ;;
-  esac
+  # Dispatch to playbook. Unknown types go through the same dispatch so the
+  # universal juicy-string scan still runs for them (single-file targets).
+  _playbook_dispatch "$target" "$type" "$(identify_file "$target")"
 }
 
 _playbook_dispatch() {
-  local target="$1" type="$2"
+  local target="$1" type="$2" desc="${3:-}"
   local pb="$ROOT/playbooks/${type}.sh"
   if [[ -f "$pb" ]]; then
     source "$pb"
     "playbook_${type}" "$target"
+  elif [[ -n "$desc" ]]; then
+    playbook_unknown "$target" "$desc"
   else
     playbook_unknown "$target" "No playbook available for type: $type"
   fi
@@ -250,7 +243,7 @@ analyze_one() {
   ARTIFACTS=$((ARTIFACTS + 1))
   log "${DIM}[+] Recursive artifact: $(basename "$f") [$type]${RESET}"
 
-  _playbook_dispatch "$f" "$type"
+  _playbook_dispatch "$f" "$type" "$(identify_file "$f")"
 }
 
 # ─── Unknown Artifact ──────────────────────────────────────────────────────

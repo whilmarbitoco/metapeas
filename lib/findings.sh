@@ -292,6 +292,48 @@ _where_hint() {
   esac
 }
 
+# ─── Evidence Highlighting (grep-style "sneak peek") ────────────────────────
+# Wraps juicy/credential tokens inside evidence lines in color the way `grep
+# --color` does: the matched region is colored, surrounding context stays plain.
+# High-signal tokens (flags, private keys, cloud/API keys, JWTs) render red,
+# everything else yellow. JUICY_HL_RE (union of all juicy groups) is composed
+# by lib/juicy.sh; a keyword fallback keeps standalone use highlighted.
+
+JUICY_HL_KEYWORDS='\b(password|passwd|pwd|secret|token|apikey|api[_-]?key|access[_-]?key|private[_-]?key|flag|ctf|bearer|jwt)\b|AKIA[0-9A-Z]{16}|https?://|[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}'
+
+JUICY_HL_CRIT='[A-Za-z0-9_./+=]*\b(?:picoCTF|H4G|[A-Za-z0-9_]*CTF|flag)\{[A-Za-z0-9_\-./+=]{1,512}\}|-----BEGIN (?:(?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY|CERTIFICATE)-----|AKIA[0-9A-Z]{16}|gh[pousr]_[0-9A-Za-z]{36,}|glpat-[0-9A-Za-z\-_]{20,}|eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}|discord(?:app)?\.com/api/webhooks/[0-9]{15,}/[A-Za-z0-9_\-]{20,}'
+
+_evidence_highlight_line() {
+  local line="$1"
+  [[ -n "$line" ]] || { printf '%s' "$line"; return; }
+  [[ -n "${R:-}${Y:-}" ]] || { printf '%s' "$line"; return; }
+  (( ${#line} > 512 )) && { printf '%s' "$line"; return; }
+
+  local hl_re="${JUICY_HL_RE:-$JUICY_HL_KEYWORDS}"
+  local -a hits=()
+  mapfile -t hits < <(printf '%s\n' "$line" | GREP_COLORS='' grep -aboPi -e "$hl_re" 2>/dev/null || true)
+
+  if (( ${#hits[@]} == 0 )); then
+    printf '%s' "$line"
+    return
+  fi
+
+  local em off tok pos=0 out=""
+  for em in "${hits[@]}"; do
+    off=${em%%:*}
+    tok=${em#*:}
+    local color="$Y"
+    if printf '%s\n' "$tok" | grep -qPi -e "$JUICY_HL_CRIT" 2>/dev/null; then
+      color="$R"
+    fi
+    out+="${line:$pos:$((off - pos))}"
+    out+="${color}${tok}${RESET}"
+    pos=$((off + ${#tok}))
+  done
+  out+="${line:$pos}"
+  printf '%s' "$out"
+}
+
 # ─── Terminal Output ────────────────────────────────────────────────────────
 _finding_output_terminal() {
   local fpath="$1"
@@ -348,7 +390,7 @@ _finding_output_terminal() {
   if (( ecount > 0 )); then
     printf '  %s%-11s%s\n' "$CLR_LABEL" "EVIDENCE" "$RESET"
     for e in "${evidences[@]}"; do
-      printf '%-14s%s%s %s%s%s\n' '' "$CLR_ARROW" "⤷" "$Y" "$e" "$RESET"
+      printf '%-14s%s%s %s%s\n' '' "$CLR_ARROW" "⤷" "$(_evidence_highlight_line "$e")" "$RESET"
     done
   fi
 
@@ -477,5 +519,64 @@ finding_render_all() {
       [[ -f "$fpath" ]] || continue
       _finding_output_terminal "$fpath"
     done
+  fi
+}
+
+# ─── Juicy Secret Recap (grep-style cheat-sheet) ────────────────────────────
+# Dumps every high-signal matched string (flags, keys, credentials) surfaced by
+# the juicy scan, deduped, one per line with the match highlighted — a quick
+# glance at "what was actually found".
+finding_recap() {
+  (( QUIET )) && return
+  (( ${JUICY_SCAN:-1} )) || return
+
+  local -a rows=()
+  local seen=""
+  local fpath sev cat target tok pick val
+
+  for fpath in "$TMPROOT/findings_store"/*.finding; do
+    [[ -f "$fpath" ]] || continue
+    sev="" cat="" target="" tok="" pick=""
+    while IFS='=' read -r key val; do
+      case "$key" in
+        SEVERITY) sev="$val" ;;
+        CATEGORY) cat="$val" ;;
+        TARGET)   target="$val" ;;
+        EVIDENCE_*)
+          case "$val" in
+            Matched:*)   [[ -z "$tok" ]] && tok="${val#Matched: }" ;;
+            Filename:*)  [[ -z "$tok" && -z "$pick" ]] && pick="${val#Filename: }" ;;
+          esac ;;
+      esac
+    done < "$fpath"
+
+    case "$sev" in HIGH|POTENTIAL) ;; *) continue ;; esac
+    case "$cat" in CREDENTIAL_ACCESS|HIDDEN_DATA) ;; *) continue ;; esac
+    [[ -z "$tok" ]] && tok="$pick"
+    [[ -n "$tok" ]] || continue
+    [[ "$tok" == "Pattern:"* ]] && continue
+
+    if ! printf '%s\n' "$seen" | grep -qF "$tok" 2>/dev/null; then
+      seen="$seen$tok"$'\n'
+      rows+=("$target|$tok")
+    fi
+  done
+
+  section "JUICY STRINGS FOUND"
+  local n=0 row tgt tok
+  if (( ${#rows[@]} )); then
+    for row in "${rows[@]}"; do
+      ((n++))
+      if (( n > 40 )); then
+        log_dim "... and $(( ${#rows[@]} - 40 )) more unique strings (deduped)"
+        break
+      fi
+      tgt="${row%%|*}"
+      tok="${row#*|}"
+      printf '  %s%s%s %s\n' "$CLR_ARROW" "→" "$RESET" "$(_evidence_highlight_line "$tok")"
+      printf '     %s%s%s\n' "$DIM" "$tgt" "$RESET"
+    done
+  else
+    log_dim "No high-signal secret strings surfaced by the juicy scan."
   fi
 }

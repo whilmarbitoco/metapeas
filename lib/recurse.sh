@@ -33,6 +33,26 @@ check_archive_integrity() {
         unrar t "$archive" >/dev/null 2>&1
         return $?
       fi ;;
+    tar)
+      if cmd_exists tar; then
+        tar -tf "$archive" >/dev/null 2>&1
+        return $?
+      fi ;;
+    gzip)
+      if cmd_exists gzip; then
+        gzip -t "$archive" >/dev/null 2>&1
+        return $?
+      fi ;;
+    bzip2)
+      if cmd_exists bzip2; then
+        bzip2 -t "$archive" >/dev/null 2>&1
+        return $?
+      fi ;;
+    xz)
+      if cmd_exists xz; then
+        xz -t "$archive" >/dev/null 2>&1
+        return $?
+      fi ;;
   esac
   return 0  # assume OK if we can't test
 }
@@ -255,13 +275,23 @@ extract_and_recurse() {
       fi ;;
     *.gz)
       if cmd_exists gunzip; then
-        cp "$archive" "$out/" 2>/dev/null
-        gunzip -f "$out/$(basename "$archive")" 2>/dev/null || true
+        gunzip -c "$archive" > "$out/$(basename "$archive" .gz)" 2>/dev/null || true
       fi ;;
     *.bz2)
       if cmd_exists bunzip2; then
-        cp "$archive" "$out/" 2>/dev/null
-        bunzip2 -f "$out/$(basename "$archive")" 2>/dev/null || true
+        bunzip2 -c "$archive" > "$out/$(basename "$archive" .bz2)" 2>/dev/null || true
+      fi ;;
+    *.xz)
+      if cmd_exists xz; then
+        xz -dc "$archive" > "$out/$(basename "$archive" .xz)" 2>/dev/null || true
+      fi ;;
+    *.zst|*.zstd)
+      if cmd_exists zstd; then
+        zstd -dc "$archive" > "$out/$(basename "$archive" .zst)" 2>/dev/null || true
+      fi ;;
+    *.lzma)
+      if cmd_exists lzma; then
+        lzma -dc "$archive" > "$out/$(basename "$archive" .lzma)" 2>/dev/null || true
       fi ;;
     *.rar)
       if cmd_exists unrar; then
@@ -271,6 +301,21 @@ extract_and_recurse() {
         return 0
       fi ;;
   esac
+
+  # Magic-based fallback: content is a known compression format even when the
+  # filename hides it (nested/obfuscated layers, or archives renamed on purpose).
+  if (( $(find "$out" -type f 2>/dev/null | wc -l) == before )); then
+    case "$(file_magic "$archive" 2>/dev/null)" in
+      GZIP)
+        cmd_exists gunzip && gunzip -c "$archive" > "$out/$(basename "$archive").gzout" 2>/dev/null || true ;;
+      XZ)
+        cmd_exists xz && xz -dc "$archive" > "$out/$(basename "$archive").xzout" 2>/dev/null || true ;;
+      LZMA)
+        cmd_exists lzma && lzma -dc "$archive" > "$out/$(basename "$archive").lzmaout" 2>/dev/null || true ;;
+      BZ2)
+        cmd_exists bunzip2 && bunzip2 -c "$archive" > "$out/$(basename "$archive").bz2out" 2>/dev/null || true ;;
+    esac
+  fi
 
   after=$(find "$out" -type f 2>/dev/null | wc -l)
   local extracted=$((after - before))
@@ -286,6 +331,13 @@ extract_and_recurse() {
       bytes=$(size_bytes "$f")
       if (( bytes > MAX_SIZE_MB * 1024 * 1024 )); then
         warn "Skipping oversized recursive artifact: $(basename "$f") ($(size_h "$f"))"
+        continue
+      fi
+
+      # Never re-process a byte-identical leftover of the parent archive
+      # (e.g. a decompressor that failed but left the source in place).
+      if [[ "$(basename "$f")" == "$(basename "$archive")" ]] && cmp -s "$f" "$archive"; then
+        warn "Skipping byte-identical archive copy: $(basename "$f")"
         continue
       fi
 
