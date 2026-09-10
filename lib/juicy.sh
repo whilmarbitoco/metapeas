@@ -250,7 +250,7 @@ _juicy_base64_flags() {
     [[ -n "$tok" ]] || continue
     (( ${#tok} % 4 == 1 )) && continue
 
-    dec=$(printf '%s' "$tok" | base64 -d 2>/dev/null || true)
+    dec=$(printf '%s' "$tok" | base64 -d 2>/dev/null | strings -a || true)
     [[ -n "$dec" ]] || continue
     flag=$(printf '%s' "$dec" | grep -aoP "${JUICY_GROUP_RE[flags]}" 2>/dev/null | head -1 || true)
     [[ -n "$flag" ]] || continue
