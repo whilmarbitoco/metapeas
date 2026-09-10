@@ -31,14 +31,19 @@ load_rules() {
   while IFS= read -r fn; do
     if [[ "$fn" =~ ^RULE_ ]] && [[ ! " ${_saved_functions} " =~ " ${fn} " ]]; then
       rule_name="$fn"
+      local _dup=0 _existing
+      for _existing in "${RULE_NAMES[@]}"; do
+        [[ "$_existing" == "$rule_name" ]] && { _dup=1; break; }
+      done
+      (( _dup )) && continue
       RULE_NAMES+=("$rule_name")
       # Load metadata from variables set by the rule file
-      local meta_prefix="${rule_name}"
-      RULE_SEVERITY["$rule_name"]="${!meta_prefix_SEVERITY:-POTENTIAL}"
-      RULE_CATEGORY["$rule_name"]="${!meta_prefix_CATEGORY:-UNSPECIFIED}"
-      RULE_TITLE["$rule_name"]="${!meta_prefix_TITLE:-Rule match}"
-      RULE_ASSESSMENT["$rule_name"]="${!meta_prefix_ASSESSMENT:-Condition matched by rule}"
-      RULE_CONFIDENCE["$rule_name"]="${!meta_prefix_CONFIDENCE:-MEDIUM}"
+      local meta_prefix="${rule_name}" value
+      value="${meta_prefix}_SEVERITY";          RULE_SEVERITY["$rule_name"]="${!value:-POTENTIAL}"
+      value="${meta_prefix}_CATEGORY";          RULE_CATEGORY["$rule_name"]="${!value:-UNSPECIFIED}"
+      value="${meta_prefix}_TITLE";             RULE_TITLE["$rule_name"]="${!value:-Rule match}"
+      value="${meta_prefix}_ASSESSMENT";        RULE_ASSESSMENT["$rule_name"]="${!value:-Condition matched by rule}"
+      value="${meta_prefix}_CONFIDENCE";        RULE_CONFIDENCE["$rule_name"]="${!value:-MEDIUM}"
     fi
   done <<< "$new_functions"
 }
@@ -95,7 +100,7 @@ condition_entropy_gt() {
 condition_string_count_gt() {
   local file="$1" pattern="$2" threshold="$3"
   local count
-  count=$(strings -n 8 "$file" 2>/dev/null | grep -ciE "$pattern" || echo "0")
+  count=$(strings -n 8 "$file" 2>/dev/null | grep -ciE "$pattern" || true)
   (( count > threshold ))
 }
 
@@ -107,7 +112,7 @@ condition_has_extension() {
 condition_age_days_lt() {
   local file="$1" days="$2"
   local mtime
-  mtime=$(stat -c '%Y' "$file" 2>/dev/null || echo "0")
+  mtime=$(stat -c '%Y' "$file" 2>/dev/null || true)
   local now
   now=$(date +%s)
   local age=$(( (now - mtime) / 86400 ))
@@ -117,4 +122,12 @@ condition_age_days_lt() {
 # ─── Initialize (deferred — called after TMPROOT is set) ───────────────────
 rules_init() {
   : > "$TMPROOT/rules_loaded.txt" 2>/dev/null
+  [[ -d "$ROOT/rules" ]] || return 0
+  local rf
+  for rf in "$ROOT"/rules/*.rules; do
+    [[ -e "$rf" ]] || continue
+    if load_rules "$rf"; then
+      printf '%s\n' "$(basename "$rf")" >> "$TMPROOT/rules_loaded.txt"
+    fi
+  done
 }

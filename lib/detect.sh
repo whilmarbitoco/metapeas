@@ -141,12 +141,14 @@ _magic_to_type() {
 # ─── Target Runner ──────────────────────────────────────────────────────────
 run_target() {
   local target="$1"
+  LAST_TYPE="directory"
 
   if [[ -d "$target" ]]; then
     section "DIRECTORY SCAN"
     info "Target: $target"
     local count=0
     while IFS= read -r -d '' f; do
+      [[ "$f" == "$REPORT_JSON" ]] && continue
       (( count++ ))
       (( count > MAX_FILES )) && { warn "Reached max file limit ($MAX_FILES). Stopping directory scan."; break; }
       analyze_one "$f"
@@ -169,6 +171,7 @@ run_target() {
   done <<< "$id_output"
 
   ARTIFACTS=$((ARTIFACTS + 1))
+  LAST_TYPE="$type"
 
   section "IDENTIFICATION"
   info "Target:    $target"
@@ -183,8 +186,8 @@ run_target() {
     local actual_type
     actual_type=$(_magic_to_type "$magic")
     finding_detailed \
-      "$CATEGORY_ANTI_FORENSICS" \
       "POTENTIAL" \
+      "$CATEGORY_ANTI_FORENSICS" \
       "File extension does not match actual content type" \
       "$target" \
       "File claims to be '.${original_ext}' but magic bytes indicate ${actual_type} (${magic}). This may indicate deliberate renaming to evade detection." \
@@ -221,6 +224,12 @@ _playbook_dispatch() {
     "playbook_${type}" "$target"
   else
     playbook_unknown "$target" "No playbook available for type: $type"
+  fi
+
+  # Universal juicy-string scan: every dispatched artifact (top-level AND
+  # recursively extracted) gets flag/credential/key pattern matching.
+  if declare -F juicy_scan >/dev/null 2>&1; then
+    juicy_scan "$target" "$type"
   fi
 }
 
@@ -261,8 +270,8 @@ playbook_unknown() {
   fi
 
   finding_detailed \
-    "$CATEGORY_HIDDEN_DATA" \
     "INTERESTING" \
+    "$CATEGORY_HIDDEN_DATA" \
     "Unsupported or unidentified artifact" \
     "$f" \
     "MetaPEAS could not select a specialized playbook for this artifact. Manual inspection is recommended." \
@@ -273,3 +282,4 @@ playbook_unknown() {
     --recommend "Determine file type with specialized tools" \
     --recommend "Add a playbook if this artifact type is relevant to the investigation"
 }
+

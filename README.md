@@ -12,6 +12,18 @@ It is deliberately an orchestration tool: established utilities do the low-level
 sudo ./bin/install.sh
 ```
 
+To install optional analysis tools afterwards:
+
+```bash
+./bin/install-deps.sh
+```
+
+Or all at once during install (apt/pipx/gem):
+
+```bash
+sudo ./bin/install.sh --with-deps
+```
+
 Or manually:
 
 ```bash
@@ -39,8 +51,8 @@ metapeas --no-recurse <artifact>
 
 | Flag | Description |
 |------|-------------|
-| `--quick` | High-value first-pass checks (skip expensive analysis) |
-| `--deep` | Enable all checks including expensive analysis (default) |
+| `--quick` | Quick first-pass checks — **default**; skips expensive analysis (binwalk, stego) |
+| `--deep` | Enable all checks including expensive analysis |
 | `--json` | Emit machine-readable JSON report |
 | `--quiet` | Show findings and summary only |
 | `--output DIR` | Store extracted artifacts and report data in DIR |
@@ -63,6 +75,7 @@ metapeas --no-recurse <artifact>
 - **Documents** — PDF JavaScript/auto-open, Office VBA/OLE/DDE, external relationships, metadata
 - **Memory dumps** — Volatility 3 integration (processes, network, malfind, DLLs, registry, cmdscan)
 - **Executables** — PE/ELF analysis, section entropy, import analysis, packing detection, signature verification
+- **Databases** — SQLite header/integrity validation, schema enumeration, sensitive credential table discovery, WAL state
 
 ## Recommended dependencies
 
@@ -83,6 +96,8 @@ metapeas --no-recurse <artifact>
 **Memory:** Volatility 3 (`vol`)
 
 **Executables:** `objdump`, `strings`
+
+**Databases:** `strings`/`od` (built-in); `sqlite3` optional for manual export/verification
 
 ## Philosophy
 
@@ -106,6 +121,8 @@ It uses conservative language such as **potential**, rather than treating every 
 ./tests/lib/test_detect.sh
 ./tests/lib/test_recurse.sh
 ```
+
+Fixtures (PCAP, disk images, video, DOCX, SQLite) are generated automatically in a temp directory. `python3`, `ffmpeg`, and `file` are required by the test fixtures.
 
 ## Safety and evidence handling
 

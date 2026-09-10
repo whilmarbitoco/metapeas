@@ -45,7 +45,7 @@ _ntfs_check_mft() {
   local all_entries
   all_entries=$(fls -r "$f" 2>/dev/null)
   local entry_count
-  entry_count=$(printf '%s\n' "$all_entries" | grep -c '[0-9]' || echo "0")
+  entry_count=$(printf '%s\n' "$all_entries" | grep -c '[0-9]' || true)
 
   log_value "MFT entries" "$entry_count"
 
@@ -53,7 +53,7 @@ _ntfs_check_mft() {
   local deleted
   deleted=$(fls -r -d "$f" 2>/dev/null)
   local deleted_count
-  deleted_count=$(printf '%s\n' "$deleted" | grep -c '[0-9]' || echo "0")
+  deleted_count=$(printf '%s\n' "$deleted" | grep -c '[0-9]' || true)
 
   log_value "Deleted MFT entries" "$deleted_count"
 
@@ -126,8 +126,8 @@ _ntfs_check_timestamps() {
 
   if (( suspicious_count > 0 )); then
     finding_detailed \
-      "$CATEGORY_ANTI_FORENSICS" \
       "POTENTIAL" \
+      "$CATEGORY_ANTI_FORENSICS" \
       "Timestamp anomalies detected" \
       "$f" \
       "$suspicious_count file(s) have zeroed or anomalous timestamps. This may indicate anti-forensic timestamp manipulation." \
@@ -141,8 +141,8 @@ _ntfs_check_timestamps() {
 
   if (( anomalies > 5 )); then
     finding_detailed \
-      "$CATEGORY_ANTI_FORENSICS" \
       "INTERESTING" \
+      "$CATEGORY_ANTI_FORENSICS" \
       "Multiple files with identical timestamp sets" \
       "$f" \
       "$anomalies files have identical creation/modification/access timestamps, which may indicate batch timestamp modification." \
@@ -180,8 +180,8 @@ _ntfs_check_ads() {
     ads_count=$(printf '%s\n' "$ads_entries" | wc -l)
 
     finding_detailed \
-      "$CATEGORY_HIDDEN_DATA" \
       "INTERESTING" \
+      "$CATEGORY_HIDDEN_DATA" \
       "Alternate Data Streams detected" \
       "$f" \
       "NTFS Alternate Data Streams found. ADS can be used to hide data within NTFS files without affecting the visible file content." \
@@ -262,8 +262,8 @@ _ntfs_check_recycle() {
     recycle_exes=$(printf '%s\n' "$recycle" | grep -Ei '\.(exe|dll|scr|com|msi)$' | head -n 10)
     if [[ -n "$recycle_exes" ]]; then
       finding_detailed \
-        "$CATEGORY_FILE_SYSTEM" \
         "INTERESTING" \
+        "$CATEGORY_FILE_SYSTEM" \
         "Deleted executables in Recycle Bin" \
         "$f" \
         "Executable files found in the Recycle Bin. These are deleted but recoverable and may represent attacker cleanup or user activity." \
@@ -303,8 +303,8 @@ _ntfs_check_deleted_executables() {
     exe_count=$(printf '%s\n' "$deleted_exes" | wc -l)
 
     finding_detailed \
-      "$CATEGORY_FILE_SYSTEM" \
       "INTERESTING" \
+      "$CATEGORY_FILE_SYSTEM" \
       "Deleted executables in filesystem" \
       "$f" \
       "$exe_count deleted executable file(s) found. These are recoverable and may contain evidence of execution or attacker tools." \
@@ -322,3 +322,4 @@ _ntfs_check_deleted_executables() {
     check_result_none "Deleted executables"
   fi
 }
+

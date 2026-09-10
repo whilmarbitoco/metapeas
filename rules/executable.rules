@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# MetaPEAS Rules — Executable Analysis
+# Condition thresholds for PE/ELF binary triage
+
+RULE_PACKED_ENTROPY() {
+  local section_ent="$1"
+  local threshold="${2:-7.4}"
+  awk -v e="$section_ent" -v t="$threshold" 'BEGIN { exit !(e > t) }'
+}
+RULE_PACKED_ENTROPY_SEVERITY="POTENTIAL"
+RULE_PACKED_ENTROPY_CATEGORY="EXECUTION"
+RULE_PACKED_ENTROPY_TITLE="High entropy section in executable"
+RULE_PACKED_ENTROPY_ASSESSMENT="A code/data section has unusually high entropy, consistent with packing or encryption of the payload."
+RULE_PACKED_ENTROPY_CONFIDENCE="MEDIUM"
+
+RULE_LOW_IMPORT_COUNT() {
+  local count="$1"
+  local threshold="${2:-10}"
+  (( count < threshold ))
+}
+RULE_LOW_IMPORT_COUNT_SEVERITY="POTENTIAL"
+RULE_LOW_IMPORT_COUNT_CATEGORY="EXECUTION"
+RULE_LOW_IMPORT_COUNT_TITLE="Unusually low import count"
+RULE_LOW_IMPORT_COUNT_ASSESSMENT="Few imports for the binary, a hallmark of packed executables that resolve APIs dynamically."
+RULE_LOW_IMPORT_COUNT_CONFIDENCE="MEDIUM"
+
+RULE_UNSIGNED_EXECUTABLE() {
+  local signed="$1"
+  [[ "$signed" == "no" ]]
+}
+RULE_UNSIGNED_EXECUTABLE_SEVERITY="POTENTIAL"
+RULE_UNSIGNED_EXECUTABLE_CATEGORY="EXECUTION"
+RULE_UNSIGNED_EXECUTABLE_TITLE="Unsigned executable"
+RULE_UNSIGNED_EXECUTABLE_ASSESSMENT="The binary carries no valid Authenticode/signature, reducing supply-chain trust."
+RULE_UNSIGNED_EXECUTABLE_CONFIDENCE="LOW"
+
+RULE_SUSPICIOUS_SECTION() {
+  local sections="$1"
+  printf '%s' "$sections" | grep -Eqi '\.(upx|peshield|aspack|packed|themida)|UPX0|UPX1|Packer'
+}
+RULE_SUSPICIOUS_SECTION_SEVERITY="HIGH"
+RULE_SUSPICIOUS_SECTION_CATEGORY="EXECUTION"
+RULE_SUSPICIOUS_SECTION_TITLE="Packer signature in PE section names"
+RULE_SUSPICIOUS_SECTION_ASSESSMENT="Section names match well-known packers, strongly indicating the binary is packed."
+RULE_SUSPICIOUS_SECTION_CONFIDENCE="HIGH"
+
+RULE_SUSPICIOUS_LOCATION() {
+  local path="$1"
+  case "$path" in
+    *Downloads*|*/Temp/*|*/tmp/*|*/PUBLIC*|*/AppData*|*/Public/*|*/Users/*/Desktop/*) return 0 ;;
+  esac
+  return 1
+}
+RULE_SUSPICIOUS_LOCATION_SEVERITY="POTENTIAL"
+RULE_SUSPICIOUS_LOCATION_CATEGORY="EXECUTION"
+RULE_SUSPICIOUS_LOCATION_TITLE="Unsigned executable in suspicious location"
+RULE_SUSPICIOUS_LOCATION_ASSESSMENT="Executable found in a user-writable/untrusted location, a common delivery path for malware."
+RULE_SUSPICIOUS_LOCATION_CONFIDENCE="MEDIUM"
+
+RULE_INSTALLER_BUNDLE() {
+  local sections="$1"
+  printf '%s' "$sections" | grep -Eqi 'NSIS|Inno|InstallShield|\.rsrc' && test -n "$2"
+}
+RULE_INSTALLER_BUNDLE_SEVERITY="INTERESTING"
+RULE_INSTALLER_BUNDLE_CATEGORY="EXECUTION"
+RULE_INSTALLER_BUNDLE_TITLE="Installer bundle detected"
+RULE_INSTALLER_BUNDLE_ASSESSMENT="Binary carries installer/resource sections that may bundle additional payloads for extraction."
+RULE_INSTALLER_BUNDLE_CONFIDENCE="MEDIUM"
+
+RULE_EXTENSION_MISMATCH() {
+  local is_exec="$1"
+  local trusted_ext="$2"
+  [[ "$is_exec" == "1" && "$trusted_ext" == "no" ]]
+}
+RULE_EXTENSION_MISMATCH_SEVERITY="POTENTIAL"
+RULE_EXTENSION_MISMATCH_CATEGORY="ANTI_FORENSICS"
+RULE_EXTENSION_MISMATCH_TITLE="Executable content under non-executable extension"
+RULE_EXTENSION_MISMATCH_ASSESSMENT="File is executable code but named with a benign extension, possibly to evade detection or trick users."
+RULE_EXTENSION_MISMATCH_CONFIDENCE="MEDIUM"

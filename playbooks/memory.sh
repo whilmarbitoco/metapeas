@@ -59,7 +59,7 @@ _memory_check_processes() {
   pslist=$(_memory_run_plugin "$vol" "$f" "windows.pslist" "vol windows.pslist" 200)
   if [[ -n "$pslist" ]]; then
     local proc_count
-    proc_count=$(printf '%s\n' "$pslist" | grep -cE '^\s+[A-Za-z]' || echo 0)
+    proc_count=$(printf '%s\n' "$pslist" | grep -cE '^\s+[A-Za-z]' || true)
     log_value "Process count:" "$proc_count"
     playbook_output "windows.pslist" "$pslist" 80
     correlate_event_record "$(date -u '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '0000-00-00 00:00:00')" \
@@ -186,7 +186,7 @@ _memory_check_malfind() {
   fi
 
   local malfind_count
-  malfind_count=$(printf '%s\n' "$malfind" | grep -cE '^[A-Za-z]' || echo 0)
+  malfind_count=$(printf '%s\n' "$malfind" | grep -cE '^[A-Za-z]' || true)
   log_value "Injected regions:" "$malfind_count"
 
   playbook_output "windows.malfind" "$malfind" 100
@@ -231,7 +231,7 @@ _memory_check_dlls() {
   dlllist=$(_memory_run_plugin "$vol" "$f" "windows.dlllist" "vol windows.dlllist" 200)
   if [[ -n "$dlllist" ]]; then
     local dll_count
-    dll_count=$(printf '%s\n' "$dlllist" | grep -cE '\.dll|\.sys|\.exe' || echo 0)
+    dll_count=$(printf '%s\n' "$dlllist" | grep -cE '\.dll|\.sys|\.exe' || true)
     log_value "Loaded modules:" "$dll_count"
     playbook_output "windows.dlllist" "$dlllist" 80
 
@@ -294,7 +294,7 @@ _memory_check_persistence() {
   hashdump=$(_memory_run_plugin "$vol" "$f" "windows.hashdump" "vol windows.hashdump" 50)
   if [[ -n "$hashdump" ]]; then
     local hash_count
-    hash_count=$(printf '%s\n' "$hashdump" | grep -cE ':[0-9]+:' || echo 0)
+    hash_count=$(printf '%s\n' "$hashdump" | grep -cE ':[0-9]+:' || true)
     log_value "Password hashes:" "$hash_count"
 
     finding_detailed "HIGH" "$CATEGORY_CREDENTIAL" \

@@ -20,7 +20,7 @@ playbook_windows() {
   playbook_run "fls-recursive" fls -r "$f" 2>/dev/null > "$all_files"
 
   local total_files
-  total_files=$(wc -l < "$all_files" 2>/dev/null || echo "0")
+  total_files=$(wc -l < "$all_files" 2>/dev/null || true)
   log_value "Total filesystem entries" "$total_files"
 
   if (( total_files == 0 )); then
@@ -78,8 +78,8 @@ _windows_check_prefetch() {
     # Cross-reference: was this executable previously in Downloads or Temp?
     if [[ -n "$exe_name" ]] && grep -qiF "$exe_name" "$dl_temp_exes" 2>/dev/null; then
       finding_detailed \
-        "$CATEGORY_EXECUTION" \
         "POTENTIAL" \
+        "$CATEGORY_EXECUTION" \
         "Prefetch for executable originating from Downloads/Temp" \
         "$f" \
         "Prefetch file $filename detected for $exe_name which also appears in user Downloads or Temp directories. This pattern is consistent with downloaded malware execution or user-initiated program install from untrusted source." \
@@ -98,7 +98,7 @@ _windows_check_prefetch() {
       icat "$f" "$inode" 2>/dev/null > "$pf_extracted"
       if [[ -s "$pf_extracted" ]]; then
         local pf_size
-        pf_size=$(wc -c < "$pf_extracted" 2>/dev/null || echo "0")
+        pf_size=$(wc -c < "$pf_extracted" 2>/dev/null || true)
         log_dim "    Extracted: ${pf_size} bytes"
         # Record for correlation
         correlate_event_record "$(date -u '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" \
@@ -132,8 +132,8 @@ _windows_check_amcache() {
     log_dim "  Path: $path (inode $inode)"
 
     finding_detailed \
-      "$CATEGORY_EXECUTION" \
       "INTERESTING" \
+      "$CATEGORY_EXECUTION" \
       "Amcache.hve registry hive present" \
       "$f" \
       "Amcache.hve found at $path. This registry hive records execution history including SHA1 hashes, install dates, and file sizes for recently executed programs. It is a critical artifact for program execution forensics." \
@@ -174,8 +174,8 @@ _windows_check_shimcache() {
     log_dim "  Path: $path (inode $inode)"
 
     finding_detailed \
-      "$CATEGORY_EXECUTION" \
       "INTERESTING" \
+      "$CATEGORY_EXECUTION" \
       "SYSTEM hive with AppCompatCache (Shimcache) present" \
       "$f" \
       "SYSTEM registry hive at $path contains AppCompatCache entries. Shimcache records recently executed programs and can reveal execution history even when Prefetch or Amcache have been cleared." \
@@ -218,8 +218,8 @@ _windows_check_eventlogs() {
   done <<< "$evtx_files"
 
   finding_detailed \
-    "$CATEGORY_RECONNAISSANCE" \
     "INTERESTING" \
+    "$CATEGORY_RECONNAISSANCE" \
     "Windows Event Log files found" \
     "$f" \
     "$evtx_count Windows Event Log (.evtx) file(s) detected. Event logs record system, security, and application activity including logon events, process creation, privilege use, and policy changes." \
@@ -283,8 +283,8 @@ _windows_check_registry() {
           log_value "Run key entries" "$(printf '%s\n' "$run_keys" | wc -l)"
 
           finding_detailed \
-            "$CATEGORY_PERSISTENCE" \
             "POTENTIAL" \
+            "$CATEGORY_PERSISTENCE" \
             "Registry Run key entries detected in NTUSER.DAT" \
             "$f" \
             "CurrentVersion\\Run or RunOnce entries found in NTUSER.DAT. These keys are a common persistence mechanism used by malware and legitimate software to execute programs at user logon." \
@@ -337,8 +337,8 @@ _windows_check_lnk() {
 
   if (( lnk_count > 5 )); then
     finding_detailed \
-      "$CATEGORY_RECONNAISSANCE" \
       "INTERESTING" \
+      "$CATEGORY_RECONNAISSANCE" \
       "Multiple LNK shortcut files found (user activity indicators)" \
       "$f" \
       "$lnk_count LNK files found. Windows shortcut files in the Recent folder indicate user activity, recently accessed files, and executed programs. High volume suggests active user sessions." \
@@ -384,8 +384,8 @@ _windows_check_jumplists() {
   fi
 
   finding_detailed \
-    "$CATEGORY_RECONNAISSANCE" \
     "INTERESTING" \
+    "$CATEGORY_RECONNAISSANCE" \
     "Jump List artifacts detected" \
     "$f" \
     "Jump List folders (AutomaticDestinations and/or CustomDestinations) found. Jump Lists record recently and frequently accessed files and applications for each user, providing evidence of user activity and program execution." \
@@ -460,8 +460,8 @@ _windows_check_browser() {
 
         if [[ -n "$dl_exes" ]]; then
           finding_detailed \
-            "$CATEGORY_EXECUTION" \
             "HIGH" \
+            "$CATEGORY_EXECUTION" \
             "Downloaded executables found in Chrome browser history" \
             "$f" \
             "Chrome History database contains references to downloaded executable files. This is strong evidence of user-initiated or drive-by download of potentially malicious executables." \
@@ -496,8 +496,8 @@ _windows_check_browser() {
 
   if (( browser_found )); then
     finding_detailed \
-      "$CATEGORY_RECONNAISSANCE" \
       "INTERESTING" \
+      "$CATEGORY_RECONNAISSANCE" \
       "Browser data artifacts detected" \
       "$f" \
       "Browser profile data found (Chrome, Firefox, and/or Edge). Browser artifacts contain history, bookmarks, downloads, cookies, and cache data that reveal user browsing activity and potential data exfiltration channels." \
@@ -537,8 +537,8 @@ _windows_check_srum() {
     log_value "SRUM" "found ($path)"
 
     finding_detailed \
-      "$CATEGORY_RECONNAISSANCE" \
       "INTERESTING" \
+      "$CATEGORY_RECONNAISSANCE" \
       "SRUM database (SRUDB.dat) present" \
       "$f" \
       "SRUM database found at $path. SRUM records per-application resource usage including network activity, CPU time, disk I/O, and execution timestamps. It can reveal application execution history even after other artifacts are deleted." \
@@ -554,3 +554,4 @@ _windows_check_srum() {
       "filesystem" "DISCOVERED" "SRUM database: $path" ""
   done <<< "$srum"
 }
+

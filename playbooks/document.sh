@@ -71,7 +71,7 @@ _document_check_pdf() {
     pdftotext "$f" "$txt" 2>/dev/null || true
     if [[ -s "$txt" ]]; then
       local word_count
-      word_count=$(wc -w < "$txt" 2>/dev/null || echo 0)
+      word_count=$(wc -w < "$txt" 2>/dev/null || true)
       log_value "Extracted text:" "$word_count words"
       _document_analyze_text_content "$txt" "$f"
     fi
@@ -266,8 +266,8 @@ _document_check_office() {
   local total_suspicious=$((has_macros + has_ole + has_external_rels))
   if (( total_suspicious == 0 )); then
     local office_macros office_ole
-    office_macros=$(printf '%s\n' "$listing" | grep -ciE 'vba|macro|activeM' || echo 0)
-    office_ole=$(printf '%s\n' "$listing" | grep -ciE 'embed|object|ole' || echo 0)
+    office_macros=$(printf '%s\n' "$listing" | grep -ciE 'vba|macro|activeM' || true)
+    office_ole=$(printf '%s\n' "$listing" | grep -ciE 'embed|object|ole' || true)
     if (( office_macros == 0 && office_ole == 0 )); then
       check_result_none "Active Office content"
     fi
@@ -339,7 +339,7 @@ _document_check_structure() {
     *.docx|*.xlsx|*.pptx|*.docm|*.xlsm|*.pptm)
       if cmd_exists unzip; then
         local content_files
-        content_files=$(unzip -Z1 "$f" 2>/dev/null | grep -cE '\.(xml|rels)$' || echo 0)
+        content_files=$(unzip -Z1 "$f" 2>/dev/null | grep -cE '\.(xml|rels)$' || true)
         log_value "OOXML content files:" "$content_files"
 
         if (( content_files < 2 )); then
@@ -357,7 +357,7 @@ _document_check_structure() {
     *.pdf)
       if cmd_exists strings; then
         local page_count
-        page_count=$(strings "$f" 2>/dev/null | grep -c '/Type /Page[^s]' || echo 0)
+        page_count=$(strings "$f" 2>/dev/null | grep -c '/Type /Page[^s]' || true)
         log_value "PDF page objects:" "$page_count"
 
         if (( fsize < 200 && page_count > 0 )); then
@@ -375,7 +375,7 @@ _document_check_structure() {
 
   local embedded_count=0
   if cmd_exists strings; then
-    embedded_count=$(strings "$f" 2>/dev/null | grep -ciE '(embedded|attachment|package|object)' || echo 0)
+    embedded_count=$(strings "$f" 2>/dev/null | grep -ciE '(embedded|attachment|package|object)' || true)
   fi
   if (( embedded_count > 5 )); then
     log_value "Embedded object references:" "$embedded_count"

@@ -93,7 +93,7 @@ _exec_check_pe() {
       ent=$(section_entropy "$f" "$hex_offset" "$hex_size")
       log_dim "    Section $name: size=$hex_size bytes, entropy=$ent"
 
-      if (( $(echo "$ent > 7.0" | bc -l 2>/dev/null || echo 0) )); then
+      if (( $(echo "$ent > 7.0" | bc -l 2>/dev/null || true) )); then
         high_entropy_sections="${high_entropy_sections}${high_entropy_sections:+$'\n'}Section $name: entropy=$ent (size: $hex_size bytes)"
       fi
     fi
@@ -136,7 +136,7 @@ _exec_check_imports() {
   all_imports=$(objdump -x "$f" 2>/dev/null | grep -Ei '^\s+[0-9a-f]+\s+[0-9a-f]+\s+[A-Za-z_]' | awk '{print $3}' | sort -u)
 
   local import_count
-  import_count=$(printf '%s\n' "$all_imports" | grep -c . || echo 0)
+  import_count=$(printf '%s\n' "$all_imports" | grep -c . || true)
   log_value "Unique imports:" "$import_count"
 
   local injection_apis=""
@@ -375,17 +375,17 @@ _exec_check_packing() {
   overall_entropy=$(entropy_calc "$f" 65536)
   log_value "Overall entropy:" "$overall_entropy"
 
-  if (( $(echo "$overall_entropy > 7.5" | bc -l 2>/dev/null || echo 0) )); then
+  if (( $(echo "$overall_entropy > 7.5" | bc -l 2>/dev/null || true) )); then
     packing_score=$((packing_score + 3))
     packing_evidence="${packing_evidence}${packing_evidence:+$'\n'}Very high entropy: $overall_entropy (packed/encrypted likely)"
-  elif (( $(echo "$overall_entropy > 7.0" | bc -l 2>/dev/null || echo 0) )); then
+  elif (( $(echo "$overall_entropy > 7.0" | bc -l 2>/dev/null || true) )); then
     packing_score=$((packing_score + 2))
     packing_evidence="${packing_evidence}${packing_evidence:+$'\n'}High entropy: $overall_entropy (possible packing)"
   fi
 
   local import_count=0
   if cmd_exists objdump; then
-    import_count=$(objdump -x "$f" 2>/dev/null | grep -cE '^\s+[0-9a-f]+\s+[0-9a-f]+\s+[A-Za-z_]' || echo 0)
+    import_count=$(objdump -x "$f" 2>/dev/null | grep -cE '^\s+[0-9a-f]+\s+[0-9a-f]+\s+[A-Za-z_]' || true)
     log_value "Import count:" "$import_count"
 
     if (( import_count < 10 )); then

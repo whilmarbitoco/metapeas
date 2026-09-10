@@ -337,14 +337,20 @@ _video_check_frames() {
       --recommend "Analyze frames individually with image playbook"
   fi
 
-  # Recursively analyze a sample of frames
-  local max_analyze=10
-  local analyzed=0
-  while IFS= read -r -d '' kf; do
-    (( analyzed >= max_analyze )) && break
-    analyze_one "$kf"
-    (( analyzed++ ))
-  done < <(find "$frames_dir" -type f -print0 2>/dev/null | sort -z)
+  # Recursively analyze a sample of frames (deep mode only). Frames run at
+  # quick-equivalence to avoid nesting full binwalk/zsteg passes per frame.
+  local saved_mode="$MODE"
+  if [[ "$saved_mode" != "quick" ]]; then
+    MODE="quick"
+    local max_analyze=5
+    local analyzed=0
+    while IFS= read -r -d '' kf; do
+      (( analyzed >= max_analyze )) && break
+      analyze_one "$kf"
+      (( analyzed++ ))
+    done < <(find "$frames_dir" -type f -print0 2>/dev/null | sort -z)
+    MODE="$saved_mode"
+  fi
 
   correlate_event_record "$(date -u '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" \
     "file" "EXTRACT" "Keyframes: $frame_count extracted" ""

@@ -111,7 +111,7 @@ _archive_check_contents() {
 
         if (( exit_code == 0 )); then
           local total_files total_uncompressed
-          total_files=$(printf '%s\n' "$listing" | grep -cE '^\s+[0-9]' || echo 0)
+          total_files=$(printf '%s\n' "$listing" | grep -cE '^\s+[0-9]' || true)
           total_uncompressed=$(printf '%s\n' "$listing" | tail -1 | awk '{print $1}')
           local archive_size
           archive_size=$(size_bytes "$f")

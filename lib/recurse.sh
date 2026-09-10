@@ -5,6 +5,7 @@
 # ─── Archive Integrity Check ────────────────────────────────────────────────
 check_archive_integrity() {
   local archive="$1"
+  [[ -f "$archive" ]] || return 0  # nothing to test; graceful for missing file
   local format=""
   case "${archive,,}" in
     *.zip|*.jar|*.apk) format="zip" ;;
@@ -157,8 +158,8 @@ extract_and_recurse() {
   # Integrity check
   if ! check_archive_integrity "$archive"; then
     finding_detailed \
-      "$CATEGORY_CORRUPTION" \
       "INTERESTING" \
+      "$CATEGORY_CORRUPTION" \
       "Archive integrity check failed" \
       "$archive" \
       "The archive failed integrity verification. This may indicate corruption, incomplete transfer, or deliberate tampering." \
@@ -176,8 +177,8 @@ extract_and_recurse() {
     local bomb_type bomb_detail
     IFS=':' read -r bomb_type _ bomb_detail <<< "$bomb_result"
     finding_detailed \
-      "$CATEGORY_IMPACT" \
       "HIGH" \
+      "$CATEGORY_IMPACT" \
       "Potential zip bomb detected" \
       "$archive" \
       "Archive exhibits extreme compression ratio consistent with a zip bomb. Extraction skipped to prevent resource exhaustion." \
@@ -196,8 +197,8 @@ extract_and_recurse() {
   traversals=$(check_path_traversal "$archive")
   if [[ -n "$traversals" ]]; then
     finding_detailed \
-      "$CATEGORY_ANTI_FORENSICS" \
       "POTENTIAL" \
+      "$CATEGORY_ANTI_FORENSICS" \
       "Path traversal indicators in archive" \
       "$archive" \
       "Archive contains entries with path traversal sequences. This may indicate a malicious archive designed to write files outside the intended extraction directory." \
@@ -214,8 +215,8 @@ extract_and_recurse() {
   anomalies=$(check_filename_anomalies "$archive")
   if [[ -n "$anomalies" ]]; then
     finding_detailed \
-      "$CATEGORY_INITIAL_ACCESS" \
       "POTENTIAL" \
+      "$CATEGORY_INITIAL_ACCESS" \
       "Suspicious filenames in archive" \
       "$archive" \
       "Archive contains files with suspicious naming patterns that may indicate social engineering or anti-forensic techniques." \
@@ -336,3 +337,4 @@ extract_any() {
       cmd_exists unrar && unrar x -o+ "$archive" "$out" >/dev/null 2>&1 ;;
   esac
 }
+

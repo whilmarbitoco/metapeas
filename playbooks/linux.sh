@@ -20,7 +20,7 @@ playbook_linux() {
   playbook_run "fls-recursive" fls -r "$f" 2>/dev/null > "$all_files"
 
   local total_files
-  total_files=$(wc -l < "$all_files" 2>/dev/null || echo "0")
+  total_files=$(wc -l < "$all_files" 2>/dev/null || true)
   log_value "Total filesystem entries" "$total_files"
 
   if (( total_files == 0 )); then
@@ -76,7 +76,7 @@ _linux_check_auth() {
         | grep -iE 'Failed password|authentication failure|Failed reverse mapping|Invalid user' \
         | head -n 100)
       local fail_count
-      fail_count=$(printf '%s\n' "$failures" | grep -c . 2>/dev/null || echo "0")
+      fail_count=$(printf '%s\n' "$failures" | grep -c . 2>/dev/null || true)
       total_failures=$((total_failures + fail_count))
 
       # Successful logins after failures
@@ -85,7 +85,7 @@ _linux_check_auth() {
         | grep -iE 'Accepted|session opened|LOGIN|logged in' \
         | head -n 50)
       local success_count
-      success_count=$(printf '%s\n' "$successes" | grep -c . 2>/dev/null || echo "0")
+      success_count=$(printf '%s\n' "$successes" | grep -c . 2>/dev/null || true)
       total_success=$((total_success + success_count))
 
       # sudo usage
@@ -94,7 +94,7 @@ _linux_check_auth() {
         | grep -iE 'sudo:.*COMMAND=|sudo.*session' \
         | head -n 50)
       local sudo_count
-      sudo_count=$(printf '%s\n' "$sudo_entries" | grep -c . 2>/dev/null || echo "0")
+      sudo_count=$(printf '%s\n' "$sudo_entries" | grep -c . 2>/dev/null || true)
       total_sudo=$((total_sudo + sudo_count))
 
       # su attempts
@@ -103,7 +103,7 @@ _linux_check_auth() {
         | grep -iE 'su:.*session|su\[.*\]' \
         | head -n 30)
       local su_count
-      su_count=$(printf '%s\n' "$su_entries" | grep -c . 2>/dev/null || echo "0")
+      su_count=$(printf '%s\n' "$su_entries" | grep -c . 2>/dev/null || true)
       total_su=$((total_su + su_count))
 
       log_dim "  $logname: $fail_count failures, $success_count successes, $sudo_count sudo, $su_count su"
@@ -120,8 +120,8 @@ _linux_check_auth() {
   # Brute-force detection: many failures from same source
   if (( total_failures > 20 )); then
     finding_detailed \
-      "$CATEGORY_RECONNAISSANCE" \
       "POTENTIAL" \
+      "$CATEGORY_RECONNAISSANCE" \
       "High volume of failed authentication attempts (possible brute-force)" \
       "$f" \
       "$total_failures failed authentication attempts detected across auth logs. This volume of failures may indicate brute-force password guessing or credential stuffing attacks." \
@@ -201,8 +201,8 @@ _linux_check_cron() {
 
   if [[ -n "$all_suspicious" ]]; then
     finding_detailed \
-      "$CATEGORY_PERSISTENCE" \
       "POTENTIAL" \
+      "$CATEGORY_PERSISTENCE" \
       "Suspicious entries in cron jobs" \
       "$f" \
       "Cron job files contain references to suspicious executables or commands (e.g., /tmp, /dev/shm, curl/wget piped to shell). This is a common persistence and initial access mechanism on Linux systems." \
@@ -284,8 +284,8 @@ _linux_check_systemd() {
 
     if [[ -n "$all_exec_starts" ]]; then
       finding_detailed \
-        "$CATEGORY_PERSISTENCE" \
         "POTENTIAL" \
+        "$CATEGORY_PERSISTENCE" \
         "Custom systemd services with suspicious ExecStart commands" \
         "$f" \
         "Custom systemd service unit files in /etc/systemd/system/ contain ExecStart directives referencing suspicious paths (/tmp, /dev/shm) or download-and-execute patterns. These are strong persistence indicators." \
@@ -329,8 +329,8 @@ _linux_check_ssh() {
 
       if [[ -n "$root_login_permit" ]]; then
         finding_detailed \
-          "$CATEGORY_PERSISTENCE" \
           "POTENTIAL" \
+          "$CATEGORY_PERSISTENCE" \
           "SSH allows root login" \
           "$f" \
           "sshd_config permits root login. This weakens authentication controls and can facilitate lateral movement or persistence by an attacker." \
@@ -371,7 +371,7 @@ _linux_check_ssh() {
         | head -n 20)
 
       local key_count
-      key_count=$(printf '%s\n' "$key_lines" | grep -c . 2>/dev/null || echo "0")
+      key_count=$(printf '%s\n' "$key_lines" | grep -c . 2>/dev/null || true)
 
       if (( key_count > 0 )); then
         log_value "  SSH keys in file" "$key_count"
@@ -379,8 +379,8 @@ _linux_check_ssh() {
         # Check if this is for root
         if printf '%s' "$ak_path" | grep -qi 'root'; then
           finding_detailed \
-            "$CATEGORY_PERSISTENCE" \
             "HIGH" \
+            "$CATEGORY_PERSISTENCE" \
             "SSH authorized_keys present for root account" \
             "$f" \
             "An authorized_keys file with $key_count key(s) found at $ak_path. Root SSH key-based access is a common persistence mechanism that allows passwordless root login and may indicate a backdoor." \
@@ -394,8 +394,8 @@ _linux_check_ssh() {
             --recommend "Look for suspicious key options like command= or tunnel="
         else
           finding_detailed \
-            "$CATEGORY_PERSISTENCE" \
             "INTERESTING" \
+            "$CATEGORY_PERSISTENCE" \
             "SSH authorized_keys file found" \
             "$f" \
             "An authorized_keys file with $key_count key(s) found at $ak_path. SSH keys provide persistent access and should be verified against known administrators." \
@@ -464,8 +464,8 @@ _linux_check_history() {
 
   if [[ -n "$suspicious_cmds" ]]; then
     finding_detailed \
-      "$CATEGORY_EXECUTION" \
       "INTERESTING" \
+      "$CATEGORY_EXECUTION" \
       "Suspicious commands found in shell history" \
       "$f" \
       "Shell history files contain commands associated with reconnaissance, privilege escalation, lateral movement, or anti-forensics (e.g., wget/curl downloads, chmod +x, nc/netcat, /tmp execution, history clearing)." \
@@ -550,8 +550,8 @@ _linux_check_modified() {
     [[ -n "$suspicious_files" ]] && all_evidence="${all_evidence}Suspicious scripts:\n${suspicious_files}"
 
     finding_detailed \
-      "$CATEGORY_FILE_SYSTEM" \
       "HIGH" \
+      "$CATEGORY_FILE_SYSTEM" \
       "Executable files found in temporary directories" \
       "$f" \
       "Executable files or scripts detected in /tmp, /dev/shm, or /var/tmp. These directories are commonly used by attackers to stage payloads, as they are world-writable and often excluded from monitoring." \
@@ -622,8 +622,8 @@ _linux_check_persistence() {
 
   if [[ -n "$sus_entries" ]]; then
     finding_detailed \
-      "$CATEGORY_PERSISTENCE" \
       "POTENTIAL" \
+      "$CATEGORY_PERSISTENCE" \
       "Suspicious entries in system startup/profile files" \
       "$f" \
       "System startup or profile files (rc.local, profile, bashrc, ld.so.preload) contain suspicious entries that may indicate persistence. These files are executed at boot or login and are common targets for attacker persistence." \
@@ -641,3 +641,4 @@ _linux_check_persistence() {
     log_dim "  No suspicious entries in persistence files"
   fi
 }
+

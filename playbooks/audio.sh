@@ -17,9 +17,6 @@ playbook_audio() {
   # ─── Metadata ─────────────────────────────────────────────────────────────
   _audio_check_metadata "$f" "$work"
 
-  # ─── Strings ──────────────────────────────────────────────────────────────
-  _audio_check_strings "$f" "$work"
-
   # ─── Embedded Data ────────────────────────────────────────────────────────
   _audio_check_embedded "$f" "$work"
 
@@ -98,32 +95,6 @@ _audio_check_metadata() {
   fi
 }
 
-# ─── Strings ───────────────────────────────────────────────────────────────
-_audio_check_strings() {
-  local f="$1" work="$2"
-
-  report_check_header "Printable strings"
-
-  local matches
-  matches=$(analyze_file_strings "$f" 'flag\{|ctf\{|password|secret|token|credential|key=|sstv|morse|dtmf|hidden|slow-scan|radio' 25)
-
-  if [[ -n "$matches" ]]; then
-    finding_detailed \
-      "INTERESTING" \
-      "$CATEGORY_HIDDEN_DATA" \
-      "Interesting strings in audio file" \
-      "$f" \
-      "Printable strings in the audio file match patterns associated with CTF flags, secrets, or audio-specific hidden content (SSTV, morse, DTMF). This may indicate embedded challenge data." \
-      "MEDIUM" \
-      --evidence "$matches" \
-      --recommend "Inspect matching strings in context" \
-      --recommend "Generate a spectrogram to visualize hidden signals" \
-      --recommend "Check for SSTV/morse/DTMF patterns in the audio spectrum"
-  else
-    check_result_none "Flag/secret patterns"
-  fi
-}
-
 # ─── Embedded Data ─────────────────────────────────────────────────────────
 _audio_check_embedded() {
   local f="$1" work="$2"
@@ -136,37 +107,44 @@ _audio_check_embedded() {
   # Check for appended data after the audio stream end
   _audio_check_appended "$f" "$work" "$magic"
 
-  # binwalk signature scan
-  if playbook_require binwalk "Signature analysis for embedded data"; then
-    local binwalk_out
-    binwalk_out=$(binwalk "$f" 2>/dev/null)
+  # Embedded data scan: fast native first, bounded binwalk in deep mode.
+  local fast_hits
+  fast_hits=$(fast_embedded_scan "$f")
 
-    local suspicious
+  local binwalk_out=""
+  local binwalk_hits=""
+  if [[ "$MODE" != "quick" ]] && playbook_require binwalk "Signature analysis for embedded data"; then
+    binwalk_hits=$(bounded_binwalk "$f")
+    binwalk_out=$binwalk_hits
+  fi
+
+  local suspicious="no" evidence=""
+  if [[ -n "$fast_hits" ]]; then
+    suspicious="yes"; evidence=$fast_hits
+  elif [[ -n "$binwalk_hits" ]]; then
     # NOTE: bare "data"/"ARCHIVE" are too generic (e.g. "RIFF audio data" or
     # WAV data chunks) and would cause constant false positives.
-    suspicious=$(printf '%s\n' "$binwalk_out" | grep -Eiq 'ZIP|RAR|7-zip|gzip|bzip2|xz|Mach-O|ELF|PE32|DOS executable|Microsoft executable|PERL|JSON' && echo yes || echo no)
-
-    if [[ "$suspicious" == "yes" ]]; then
-      local evidence
-      evidence=$(printf '%s\n' "$binwalk_out" | grep -Ei 'ZIP|RAR|7-zip|gzip|bzip2|xz|Mach-O|ELF|PE32|DOS executable|Microsoft executable|PERL|JSON' | head -15)
-
-      finding_detailed \
-        "POTENTIAL" \
-        "$CATEGORY_HIDDEN_DATA" \
-        "Embedded archive or executable detected in audio" \
-        "$f" \
-        "Signature analysis detected embedded archives or executables within the audio file. This may indicate hidden payloads bundled with the audio stream." \
-        "MEDIUM" \
-        --evidence "$evidence" \
-        --recommend "Extract embedded data at reported offsets" \
-        --recommend "Recursively analyze extracted artifacts" \
-        --recommend "Verify audio stream still decodes correctly"
-    else
-      check_result_none "Embedded archives/executables"
-    fi
-
-    playbook_output "binwalk signature scan" "$binwalk_out" 40
+    suspicious=$(printf '%s\n' "$binwalk_hits" | grep -Eiq 'ZIP|RAR|7-zip|gzip|bzip2|xz|Mach-O|ELF|PE32|DOS executable|Microsoft executable|PERL|JSON' && echo yes || echo no)
+    [[ "$suspicious" == "yes" ]] && evidence=$(printf '%s\n' "$binwalk_hits" | grep -Ei 'ZIP|RAR|7-zip|gzip|bzip2|xz|Mach-O|ELF|PE32|DOS executable|Microsoft executable|PERL|JSON' | head -15)
   fi
+
+  if [[ "$suspicious" == "yes" ]] && [[ -n "$evidence" ]]; then
+    finding_detailed \
+      "POTENTIAL" \
+      "$CATEGORY_HIDDEN_DATA" \
+      "Embedded archive or executable detected in audio" \
+      "$f" \
+      "Signature analysis detected embedded archives or executables within the audio file. This may indicate hidden payloads bundled with the audio stream." \
+      "MEDIUM" \
+      --evidence "$evidence" \
+      --recommend "Extract embedded data at reported offsets" \
+      --recommend "Recursively analyze extracted artifacts" \
+      --recommend "Verify audio stream still decodes correctly"
+  else
+    check_result_none "Embedded archives/executables"
+  fi
+
+  [[ -n "$binwalk_out" ]] && playbook_output "binwalk signature scan" "$binwalk_out" 40
 }
 
 # ─── Appended Data Detection ───────────────────────────────────────────────

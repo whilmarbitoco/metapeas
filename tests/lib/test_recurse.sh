@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # MetaPEAS — Test Suite for Archive Recursion and Zip Bomb Detection
 set -e
-source "$(dirname "$0")/helpers.sh"
+source "$(dirname "$0")/../helpers.sh"
 
 test_suite_start "Recursion Tests"
 
@@ -13,6 +13,7 @@ source "$ROOT_DIR/lib/findings.sh"
 source "$ROOT_DIR/lib/timeline.sh"
 source "$ROOT_DIR/lib/correlate.sh"
 source "$ROOT_DIR/lib/recurse.sh"
+source "$ROOT_DIR/lib/detect.sh"
 
 QUIET=1
 RECURSE=1
@@ -29,7 +30,7 @@ exit_code=$?
 assert_exit_code 0 $exit_code "integrity check passes for missing archive (graceful)"
 
 # ─── Test: path traversal check (clean archive) ─────────────────────────────
-create_test_zip "$TMP/clean.zip" "just text"
+create_test_zip "$TMP/clean.zip" "test.txt" "just text"
 result=$(check_path_traversal "$TMP/clean.zip")
 assert_exit_code 0 $? "path traversal check runs"
 # Clean zip should have no traversal
@@ -50,7 +51,7 @@ assert_exit_code 0 $exit_code "Clean ZIP not flagged as bomb"
 
 # ─── Test: extract_and_recurse with depth limiting ─────────────────────────
 mkdir -p "$TMP/extract_test"
-create_test_zip "$TMP/extract_test/level1.zip" "level1_content"
+create_test_zip "$TMP/extract_test/level1.zip" "test.txt" "level1_content"
 # Extract should work at depth 0
 extract_and_recurse "$TMP/extract_test/level1.zip" "$TMP/extract_test/extracted" 0
 assert_file_exists "$TMP/extract_test/extracted/test.txt" "Extraction produces file"

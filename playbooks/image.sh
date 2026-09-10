@@ -17,9 +17,6 @@ playbook_image() {
   # ─── Structure Integrity ──────────────────────────────────────────────────
   _image_check_structure "$f" "$work"
 
-  # ─── Strings ──────────────────────────────────────────────────────────────
-  _image_check_strings "$f" "$work"
-
   # ─── Embedded Data (binwalk) ──────────────────────────────────────────────
   _image_check_binwalk "$f" "$work"
 
@@ -196,61 +193,36 @@ _image_check_jpeg_structure() {
   fi
 }
 
-# ─── Strings ───────────────────────────────────────────────────────────────
-_image_check_strings() {
-  local f="$1" work="$2"
-
-  report_check_header "Printable strings"
-
-  local matches
-  matches=$(analyze_file_strings "$f" 'flag\{|ctf\{|password|secret|token|credential|key=|api_key|sk-|AKIA' 25)
-
-  if [[ -n "$matches" ]]; then
-    log_value "Interesting strings" "$(printf '%s\n' "$matches" | wc -l)"
-
-    finding_detailed \
-      "INTERESTING" \
-      "$CATEGORY_HIDDEN_DATA" \
-      "Interesting strings in image" \
-      "$f" \
-      "Printable strings in the image match patterns associated with flags, credentials, secrets, or API keys. These may indicate embedded challenge content or hidden data." \
-      "MEDIUM" \
-      --evidence "$matches" \
-      --recommend "Inspect matching strings with surrounding context" \
-      --recommend "Check metadata and embedded data for related content" \
-      --recommend "Run steganography checks on the image"
-  else
-    check_result_none "Flag/secret patterns"
-  fi
-}
-
 # ─── Embedded Data (binwalk) ───────────────────────────────────────────────
 _image_check_binwalk() {
   local f="$1" work="$2"
 
   report_check_header "Embedded data detection"
 
-  if ! playbook_require binwalk "Signature analysis for embedded data"; then
-    return
+  # Fast native signature scan (instant) — always runs.
+  local fast_hits
+  fast_hits=$(fast_embedded_scan "$f")
+
+  # Deep mode: the slower binwalk scan, bounded, for zlib/deflate & exotic magics.
+  local binwalk_out="$work/binwalk.txt"
+  local binwalk_hits="" embedded_entries=0
+  if [[ "$MODE" != "quick" ]] && playbook_require binwalk "Signature analysis for embedded data"; then
+    binwalk_hits=$(bounded_binwalk "$f" "$binwalk_out")
   fi
 
-  local binwalk_out="$work/binwalk.txt"
-  binwalk "$f" 2>/dev/null | tee "$binwalk_out" | head -80
+  local suspicious="no" evidence=""
+  if [[ -n "$fast_hits" ]]; then
+    suspicious="yes"
+    evidence=$fast_hits
+  elif [[ -n "$binwalk_hits" ]]; then
+    embedded_entries=$(printf '%s\n' "$binwalk_hits" | grep -cE '^\s*[0-9]+\s+0x' 2>/dev/null)
+    suspicious=$(printf '%s\n' "$binwalk_hits" | grep -Eiq 'ZIP|RAR|7-zip|gzip|bzip2|xz|Mach-O|ELF|PE32|DOS executable|Microsoft executable' && echo yes || echo no)
+    if [[ "$suspicious" == "yes" ]]; then
+      evidence=$(printf '%s\n' "$binwalk_hits" | grep -Ei 'ZIP|RAR|7-zip|gzip|bzip2|xz|Mach-O|ELF|PE32|DOS executable|Microsoft executable' | head -15)
+    fi
+  fi
 
-  # Detect embedded archives/executables or appended data.
-  # NOTE: bare "data" and "Zlib" are excluded — the IDAT payload of any normal
-  # PNG is zlib data, so matching those produces constant false positives.
-  local suspicious
-  suspicious=$(grep -Eiq 'ZIP|RAR|7-zip|gzip|bzip2|xz|Mach-O|ELF|PE32|DOS executable|Microsoft executable' "$binwalk_out" && echo yes || echo no)
-
-  # binwalk exit with no results vs actual findings
-  local embedded_entries
-  embedded_entries=$(grep -cE '^\s*DECIMAL|^\s*[0-9]+\s+0x' "$binwalk_out" 2>/dev/null)
-
-  if [[ "$suspicious" == "yes" ]] && (( embedded_entries > 1 )); then
-    local evidence
-    evidence=$(grep -Ei 'ZIP|RAR|7-zip|gzip|bzip2|xz|Mach-O|ELF|PE32|DOS executable|Microsoft executable' "$binwalk_out" | head -15)
-
+  if [[ "$suspicious" == "yes" ]] && [[ -n "$evidence" ]]; then
     finding_detailed \
       "POTENTIAL" \
       "$CATEGORY_HIDDEN_DATA" \
@@ -267,7 +239,7 @@ _image_check_binwalk() {
   fi
 
   correlate_event_record "$(date -u '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" \
-    "file" "SCAN" "binwalk: $embedded_entries signatures in $(basename "$f")" ""
+    "file" "SCAN" "embedded-signature scan: $(printf '%s\n' "$fast_hits" | grep -c .) hits in $(basename "$f")" ""
 }
 
 # ─── PNG Chunk Analysis ────────────────────────────────────────────────────
@@ -371,7 +343,7 @@ _image_check_stego() {
   local ext="${f,,}"
 
   # ── PNG: zsteg ────────────────────────────────────────────────────────────
-  if [[ "$magic" == "PNG" ]] || [[ "$ext" == *.png ]]; then
+  if [[ "$MODE" != "quick" ]] && ([[ "$magic" == "PNG" ]] || [[ "$ext" == *.png ]]); then
     if playbook_require zsteg "PNG LSB steganography analysis"; then
       local zsteg_out
       zsteg_out=$(playbook_run "zsteg" timeout 30 zsteg -a "$f" 2>/dev/null)
@@ -408,7 +380,7 @@ _image_check_stego() {
   fi
 
   # ── JPEG: steghide ────────────────────────────────────────────────────────
-  if [[ "$magic" == "JPEG" ]] || [[ "$ext" =~ \.(jpg|jpeg)$ ]]; then
+  if [[ "$MODE" != "quick" ]] && ([[ "$magic" == "JPEG" ]] || [[ "$ext" =~ \.(jpg|jpeg)$ ]]); then
     if playbook_require steghide "JPEG steganography analysis"; then
       local steg_dir="$work/steghide"
       mkdir -p "$steg_dir"

@@ -90,7 +90,7 @@ timeline_cluster_events() {
 
   sort -t$'\t' -k1,1 "$file" | while IFS=$'\t' read -r ts src etype detail fid; do
     local epoch
-    epoch=$(date -d "$ts" +%s 2>/dev/null || echo "0")
+    epoch=$(date -d "$ts" +%s 2>/dev/null || true)
 
     if [[ -z "$cluster_start" ]]; then
       cluster_start="$epoch"
@@ -194,8 +194,8 @@ timeline_stats() {
   last_ts=$(sort -t$'\t' -k1,1 "$file" | tail -1 | cut -f1)
 
   local first_epoch last_epoch duration=0
-  first_epoch=$(date -d "$first_ts" +%s 2>/dev/null || echo "0")
-  last_epoch=$(date -d "$last_ts" +%s 2>/dev/null || echo "0")
+  first_epoch=$(date -d "$first_ts" +%s 2>/dev/null || true)
+  last_epoch=$(date -d "$last_ts" +%s 2>/dev/null || true)
   (( first_epoch > 0 && last_epoch > 0 )) && duration=$((last_epoch - first_epoch))
 
   echo "$total $duration $first_ts"

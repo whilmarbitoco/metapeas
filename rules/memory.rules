@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# MetaPEAS Rules — Memory Forensics Analysis
+# Condition thresholds for memory image triage (volatility)
+
+RULE_STRING_SCAN_HITS() {
+  local hits="$1"
+  (( hits >= 10 ))
+}
+RULE_STRING_SCAN_HITS_SEVERITY="INTERESTING"
+RULE_STRING_SCAN_HITS_CATEGORY="MEMORY"
+RULE_STRING_SCAN_HITS_TITLE="High number of string hits in memory"
+RULE_STRING_SCAN_HITS_ASSESSMENT="Many credential/command strings were found in the memory image, suggesting interactive sessions or tooling activity."
+RULE_STRING_SCAN_HITS_CONFIDENCE="LOW"
+
+RULE_SUSPICIOUS_PROCESS() {
+  local name="$1"
+  case "${name,,}" in
+    powershell*|cmd.exe|rundll32.exe|regsvr32.exe|mshta.exe|certutil*|wscript.exe|cscript.exe|schtasks*|wmiprvse.exe|sqlps.exe|bash|sh|nc|netcat|ncat|socat|meterpreter*) return 0 ;;
+  esac
+  return 1
+}
+RULE_SUSPICIOUS_PROCESS_SEVERITY="POTENTIAL"
+RULE_SUSPICIOUS_PROCESS_CATEGORY="EXECUTION"
+RULE_SUSPICIOUS_PROCESS_TITLE="Suspicious process observed in memory"
+RULE_SUSPICIOUS_PROCESS_ASSESSMENT="Processes commonly abused by attackers (script hosts, LOLBins) appear in the process list."
+RULE_SUSPICIOUS_PROCESS_CONFIDENCE="MEDIUM"
+
+RULE_NETWORK_CONNECTION() {
+  local conns="$1"
+  [[ -n "$conns" ]]
+}
+RULE_NETWORK_CONNECTION_SEVERITY="INTERESTING"
+RULE_NETWORK_CONNECTION_CATEGORY="NETWORK"
+RULE_NETWORK_CONNECTION_TITLE="Network connections present in memory"
+RULE_NETWORK_CONNECTION_ASSESSMENT="Active or historical TCP/UDP endpoints were recovered, indicating network activity from the sampled system."
+RULE_NETWORK_CONNECTION_CONFIDENCE="MEDIUM"
+
+RULE_INJECTED_CODE() {
+  local injection_hits="$1"
+  [[ -n "$injection_hits" ]]
+}
+RULE_INJECTED_CODE_SEVERITY="HIGH"
+RULE_INJECTED_CODE_CATEGORY="EXECUTION"
+RULE_INJECTED_CODE_TITLE="Process injection indicators in memory"
+RULE_INJECTED_CODE_ASSESSMENT="Memory regions mapped outside the normal image base for a running process, consistent with code injection."
+RULE_INJECTED_CODE_CONFIDENCE="HIGH"
+
+RULE_DLL_SCAN_HITS() {
+  local hits="$1"
+  (( hits >= 5 ))
+}
+RULE_DLL_SCAN_HITS_SEVERITY="INTERESTING"
+RULE_DLL_SCAN_HITS_CATEGORY="MEMORY"
+RULE_DLL_SCAN_HITS_TITLE="Multiple suspicious DLL references in memory"
+RULE_DLL_SCAN_HITS_ASSESSMENT="Multiple DLL names of interest were located in the memory image; may indicate known-malicious libraries."
+RULE_DLL_SCAN_HITS_CONFIDENCE="MEDIUM"
+
+RULE_REGISTRY_PERSISTENCE() {
+  local persistence="$1"
+  [[ -n "$persistence" ]]
+}
+RULE_REGISTRY_PERSISTENCE_SEVERITY="POTENTIAL"
+RULE_REGISTRY_PERSISTENCE_CATEGORY="PERSISTENCE"
+RULE_REGISTRY_PERSISTENCE_TITLE="Persistence mechanism recovered from memory"
+RULE_REGISTRY_PERSISTENCE_ASSESSMENT="Run keys, services, or scheduled task entries were found in registry hives loaded in memory."
+RULE_REGISTRY_PERSISTENCE_CONFIDENCE="MEDIUM"
+
+RULE_ANOMALOUS_LIB() {
+  local baseline="$1"
+  [[ -n "$baseline" ]]
+}
+RULE_ANOMALOUS_LIB_SEVERITY="POTENTIAL"
+RULE_ANOMALOUS_LIB_CATEGORY="EXECUTION"
+RULE_ANOMALOUS_LIB_TITLE="Unusual library mappings in memory"
+RULE_ANOMALOUS_LIB_ASSESSMENT="Libraries loaded from unexpected paths were observed, often indicative of sideloading or dropper activity."
+RULE_ANOMALOUS_LIB_CONFIDENCE="MEDIUM"

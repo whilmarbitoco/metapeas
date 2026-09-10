@@ -98,8 +98,8 @@ _disk_check_partitions() {
 
       if (( ! primary_valid )) || (( ! backup_valid )); then
         finding_detailed \
-          "$CATEGORY_ANTI_FORENSICS" \
           "POTENTIAL" \
+          "$CATEGORY_ANTI_FORENSICS" \
           "GPT structure anomaly" \
           "$f" \
           "GPT validation reported an inconsistency. Primary and backup headers may not match, indicating possible corruption or tampering." \
@@ -136,7 +136,7 @@ _disk_check_partitions() {
   fi
 
   local part_count
-  part_count=$(wc -l < "$partition_info" 2>/dev/null || echo "0")
+  part_count=$(wc -l < "$partition_info" 2>/dev/null || true)
   log_value "Partitions found" "$part_count"
 }
 
@@ -150,8 +150,8 @@ _disk_check_overlapping() {
       [[ "$start1" == "$start2" ]] && continue
       if (( start2 > start1 && start2 < end1 )); then
         finding_detailed \
-          "$CATEGORY_ANTI_FORENSICS" \
           "HIGH" \
+          "$CATEGORY_ANTI_FORENSICS" \
           "Overlapping partitions detected" \
           "$target" \
           "Two partitions overlap in the partition table. This is unusual and may indicate partition table manipulation or intentional obfuscation." \
@@ -203,7 +203,7 @@ _disk_check_deleted() {
     local deleted
     deleted=$(playbook_run "fls-deleted" fls -r -d "$f" 2>/dev/null)
     local deleted_count
-    deleted_count=$(printf '%s\n' "$deleted" | grep -c '[0-9]' || echo "0")
+    deleted_count=$(printf '%s\n' "$deleted" | grep -c '[0-9]' || true)
 
     if (( deleted_count > 0 )); then
       log_value "Deleted entries" "$deleted_count"
@@ -213,8 +213,8 @@ _disk_check_deleted() {
       deleted_exes=$(printf '%s\n' "$deleted" | grep -Ei '\.(exe|dll|scr|com|msi|ps1|bat|cmd|vbs)$' | head -n 20)
       if [[ -n "$deleted_exes" ]]; then
         finding_detailed \
-          "$CATEGORY_FILE_SYSTEM" \
           "INTERESTING" \
+          "$CATEGORY_FILE_SYSTEM" \
           "Deleted executables found" \
           "$f" \
           "Deleted executable files detected in the filesystem. These may preserve evidence of attacker activity or user actions." \
@@ -231,8 +231,8 @@ _disk_check_deleted() {
       deleted_archives=$(printf '%s\n' "$deleted" | grep -Ei '\.(zip|7z|rar|tar|gz)$' | head -n 10)
       if [[ -n "$deleted_archives" ]]; then
         finding_detailed \
-          "$CATEGORY_FILE_SYSTEM" \
           "INTERESTING" \
+          "$CATEGORY_FILE_SYSTEM" \
           "Deleted archives found" \
           "$f" \
           "Deleted archive files detected. Archives may contain exfiltrated data or attacker tools." \
@@ -246,8 +246,8 @@ _disk_check_deleted() {
       # General deleted files finding if many entries
       if (( deleted_count > 10 )); then
         finding_detailed \
-          "$CATEGORY_FILE_SYSTEM" \
           "INTERESTING" \
+          "$CATEGORY_FILE_SYSTEM" \
           "Multiple deleted filesystem entries detected" \
           "$f" \
           "$deleted_count deleted entries found. This may indicate file cleanup activity or normal user behavior." \
@@ -286,8 +286,8 @@ _disk_check_unallocated() {
     if (( recovered_count > 0 )); then
       log_value "Files recovered from unallocated" "$recovered_count"
       finding_detailed \
-        "$CATEGORY_FILE_SYSTEM" \
         "INTERESTING" \
+        "$CATEGORY_FILE_SYSTEM" \
         "Data recovered from unallocated space" \
         "$f" \
         "$recovered_count file(s) recovered from unallocated space using file carving. These may contain relevant evidence." \
@@ -346,3 +346,4 @@ _disk_fat_analysis() {
     playbook_output "FAT statistics" "$stats" 20
   fi
 }
+

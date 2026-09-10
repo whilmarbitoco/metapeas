@@ -10,6 +10,7 @@ CATEGORY_EXECUTION="EXECUTION"
 CATEGORY_PERSISTENCE="PERSISTENCE"
 CATEGORY_LATERAL="LATERAL_MOVEMENT"
 CATEGORY_CREDENTIAL="CREDENTIAL_ACCESS"
+CATEGORY_CREDENTIAL_ACCESS="CREDENTIAL_ACCESS"
 CATEGORY_NETWORK="NETWORK"
 CATEGORY_FILE_SYSTEM="FILE_SYSTEM"
 CATEGORY_ANTI_FORENSICS="ANTI_FORENSICS"
@@ -169,6 +170,128 @@ finding_detailed() {
   echo "$fid"
 }
 
+# ─── Finding Enrichment (LinPEAS-style what/where/why) ──────────────────────
+
+_rule() {
+  local n="${1:-76}" i
+  for ((i = 0; i < n; i++)); do printf '═'; done
+}
+
+_category_label() {
+  local category="$1"
+  case "$category" in
+    EXECUTION)          echo "Execution" ;;
+    PERSISTENCE)        echo "Persistence" ;;
+    LATERAL_MOVEMENT)   echo "Lateral movement" ;;
+    CREDENTIAL_ACCESS)  echo "Credential access" ;;
+    NETWORK)            echo "Network activity" ;;
+    FILE_SYSTEM)        echo "Filesystem evidence" ;;
+    ANTI_FORENSICS)     echo "Anti-forensics" ;;
+    DATA_EXFILTRATION)  echo "Data exfiltration" ;;
+    INITIAL_ACCESS)     echo "Initial access" ;;
+    PRIVILEGE_ESCALATION) echo "Privilege escalation" ;;
+    HIDDEN_DATA)        echo "Hidden data" ;;
+    CORRUPTION)         echo "Corruption" ;;
+    RECONNAISSANCE)     echo "Reconnaissance" ;;
+    COLLECTION)         echo "Collection" ;;
+    IMPACT)             echo "Impact" ;;
+    *)                  echo "$category" ;;
+  esac
+}
+
+# "What is it" — a plain-language definition of the artifact class.
+_finding_what() {
+  local title="$1" target="$2"
+  local t
+  t=$(printf '%s %s' "$title" "$target" | tr '[:upper:]' '[:lower:]')
+  case "$t" in
+    *ssh*|*rsa*|*dsa*|*ecdsa*|*ed25519*|*pgp*|"*private key*"|*pubkey*)
+      echo "Asymmetric private key material. Whoever holds it can authenticate exactly as the original identity, with no further proof." ;;
+    *flag*|*ctf*)
+      echo "Challenge flag — a unique objective marker whose presence proves hidden content was successfully extracted from the artifact." ;;
+    *password*|*passwd*|*shadow*)
+      echo "Plaintext credential (password or password hash) usable to authenticate somewhere." ;;
+    *token*|"*api key*"|*api_key*|*secret*|*bearer*|*jwt*)
+      echo "Authentication token or secret that grants API/service access without interactive login." ;;
+    "*connection string*"|*postgres*|*mysql*|*mongodb*|*sqlite*|*://*@*)
+      echo "Database/URI connection string revealing a reachable service, account, and credential pair." ;;
+    *deleted*|*recover*|*carve*|*unallocated*|*fragment*|"*slack space*")
+      echo "Deleted or unallocated data recovered from free space — content that was not supposed to survive." ;;
+    *entropy*|*stego*|*hidden*|*embedded*|*lsb*|*zsteg*|*steghide*|*binwalk*)
+      echo "High-entropy or embedded payload consistent with steganography or appended/trailing data." ;;
+    *malware*|*payload*|*shellcode*|*dropper*|*rat*|"*reverse shell*"|*executable*|"*suspicious process*")
+      echo "Executable or payload artifact with characteristics that warrant deeper inspection." ;;
+    *dns*|*domain*|*pcap*|*capture*|*network*|*http*|*tls*|*ssl*)
+      echo "Network-relevant artifact: traffic capture, destination host, protocol, or DNS trait." ;;
+    *process*|*tree*|*parent*|*spawn*|*cmd.exe*|*powershell*|*bash*)
+      echo "Process relationship that may indicate injection, deceptive spawning, or scripted lateral movement." ;;
+    *) echo "$title" ;;
+  esac
+}
+
+# "Why it matters" — significance in an investigative context. Matched per
+# title/target keyword first, falling back to the MITRE-style category.
+_finding_why() {
+  local title="$1" category="$2" target="$3"
+  local t res=""
+  t=$(printf '%s %s' "$title" "$target" | tr '[:upper:]' '[:lower:]')
+  case "$t" in
+    *ssh*|*rsa*|*dsa*|*ecdsa*|*ed25519*|*pgp*|"*private key*")
+      res="A captured private key is a confirmed credential: it grants the same access as its owner, is routinely reused across lab and production environments, and enables silent persistence and lateral movement long after the original intrusion is cleaned up. Hash it and test it against the environment (and a key-exposure feed)." ;;
+    *flag*|*ctf*)
+      res="Flags are the engagement's objective markers: recovering one proves the hidden-data step succeeded. Record its exact value, format, and planting location to correlate with the challenge context." ;;
+    *password*|*passwd*|*shadow*)
+      res="Recovered credentials are routinely reused across hosts, admin portals, and cloud consoles — one plaintext password can unlock many systems. Validate it against the environment to measure how much access it grants." ;;
+    *token*|"*api key*"|*api_key*|*secret*|*bearer*|*jwt*)
+      res="Stolen tokens/keys authenticate without a password, survive password changes, and often carry long validity. Preserve the exact value, scope, and creation time so accidental access can be revoked cleanly." ;;
+    "*connection string*"|*postgres*|*mysql*|*mongodb*|*sqlite*)
+      res="A live connection string is a map straight to the data backend: its network reachability, its account, and its password. It directly enables data theft — confirm whether the credential still works and which hosts can reach it." ;;
+    *deleted*|*recover*|*carve*|*unallocated*|*fragment*)
+      res="Deleted content is often the pre-attack baseline or deliberately destroyed evidence; the timestamps on recovered files can contradict an attacker's account of when activity happened." ;;
+    *entropy*|*stego*|*hidden*|*embedded*|*lsb*)
+      res="Steganography hides the real payload inside an innocent-looking container — the public format is the decoy, so the actual content only becomes visible after extraction." ;;
+    *malware*|*payload*|*shellcode*|*dropper*|*rat*|"*reverse shell*")
+      res="An executable/payload is the delivery or conduct component of the intrusion: isolate it (hash, strings, sandbox), then map its command-and-control contact back into the timeline." ;;
+    *dns*|*domain*|*pcap*|*network*|*http*)
+      res="Network evidence anchors the intrusion in time and space: flows, certificates, and DNS queries reveal the attack's scope, its command-and-control, and what data left the environment." ;;
+    *process*|*tree*|*parent*|*spawn*|*cmd.exe*|*powershell*)
+      res="Suspicious parent-child process relations are a hallmark of fileless execution and script-driven lateral movement — recover the full command line and any resulting network activity." ;;
+  esac
+  [[ -n "$res" ]] && { echo "$res"; return; }
+  case "$category" in
+    CREDENTIAL_ACCESS)   res="Credential material is a forced pivot: an attacker who authenticates as a legitimate identity bypasses delivery-based controls entirely. Confirm scope, validity, and rotation." ;;
+    PERSISTENCE)         res="Persistence outlives reboots and clean-ups — locate the exact re-launch trigger, remove it, and verify the host stays clean afterwards." ;;
+    LATERAL_MOVEMENT)    res="Lateral-movement indicators size the blast radius — pair them with authentication logs to determine which hosts were reached and with which identities." ;;
+    EXECUTION)           res="Code execution is the decisive compromise signal: identify process, parent, arguments, and payload, then reconstruct the full chain end to end." ;;
+    ANTI_FORENSICS)      res="Deliberate concealment (type mismatches, wiping, timestamp edits) implies the artifact was worth hiding — treat surrounding evidence as potentially tampered." ;;
+    DATA_EXFILTRATION)   res="Exfiltration turns an intrusion into a breach: confirm what left, in what volume, over which channel, and to where before declaring containment." ;;
+    NETWORK|RECONNAISSANCE) res="Network or recon activity maps attacker discovery and reach-back; cross-reference endpoint artifacts to build a single coherent timeline." ;;
+    HIDDEN_DATA)         res="Hidden data frequently carries the actual objective or a covert backup of attacker activity — extraction belongs near the top of the response queue." ;;
+    FILE_SYSTEM)         res="Filesystem evidence underwrites the incident timeline; anomalies and discrepancies here often prove or refute attacker activity." ;;
+    *)                   res="Treat this as a lead to validate against the remaining artifact set and available threat intelligence before dismissing it." ;;
+  esac
+  echo "$res"
+}
+
+# Known high-signal locations/patterns in the target path.
+_where_hint() {
+  local target="$1" lower
+  lower=$(printf '%s' "$target" | tr '[:upper:]' '[:lower:]')
+  case "$lower" in
+    */.ssh/*)                     echo "SSH configuration directory — identities, config, authorized_keys" ;;
+    */.aws/*)                     echo "AWS CLI region/key configuration profiles" ;;
+    */.env|*/.env.*)              echo "Environment store that routinely holds application secrets" ;;
+    *id_rsa|*id_ecdsa|*id_ed25519|*id_dsa)
+                                  echo "Default user SSH identity; also check the matching .pub and authorized_keys" ;;
+    *credential*|*credentials*)   echo "Credential store — prime target for credential-access activity" ;;
+    *appsettings*.json|*web.config|*wp-config.php|*database.php|*config.php|*settings.py|*application.properties)
+                                  echo "Application configuration that frequently embeds live credentials" ;;
+    *docker-compose*|*dockerfile) echo "Container build/run configuration; secrets are often baked in at build time" ;;
+    *flag*|*challenge*)           echo "CTF/challenge artifact" ;;
+    *)                            echo "" ;;
+  esac
+}
+
 # ─── Terminal Output ────────────────────────────────────────────────────────
 _finding_output_terminal() {
   local fpath="$1"
@@ -195,42 +318,49 @@ _finding_output_terminal() {
     fi
   done < "$fpath"
 
+  local sev_color tag what why hint cat_label fid
+  sev_color=$(_severity_color "$sev")
+  tag=$(_severity_tag "$sev")
+  fid=$(basename "$fpath" .finding)
+
   (( QUIET )) && {
-    local sev_color
-    sev_color=$(_severity_color "$sev")
-    local tag
-    tag=$(_severity_tag "$sev")
     printf '%s[%s] %s — %s%s\n' "$sev_color" "$tag" "$sev" "$title" "$RESET"
     return
   }
 
-  local sev_color
-  sev_color=$(_severity_color "$sev")
-  local tag
-  tag=$(_severity_tag "$sev")
+  what=$(_finding_what "$title" "$target")
+  why=$(_finding_why "$title" "$category" "$target")
+  hint=$(_where_hint "$target")
+  cat_label=$(_category_label "$category")
 
-  printf '\n%s[%s] %s — %s%s\n' "$sev_color" "$tag" "$sev" "$title" "$RESET"
-  printf '    %sTarget:%s\n' "$CLR_LABEL" "$RESET"
-  printf '      %s%s%s\n' "$C" "$target" "$RESET"
+  printf '\n%s%s%s\n' "$sev_color" "$(_rule)" "$RESET"
+  printf '%s[%s] %s — %s%s\n' "$sev_color" "$tag" "$sev" "$title" "$RESET"
+
+  printf '  %s%-11s%s %s%s%s\n' "$CLR_LABEL" "WHAT" "$RESET" "$W" "$what" "$RESET"
+  printf '  %s%-11s%s %s%s%s\n' "$CLR_LABEL" "WHERE" "$RESET" "$C" "$target" "$RESET"
+  if [[ -n "$hint" ]]; then
+    printf '%-14s%s%s%s\n' '' "$DIM" "↳ $hint" "$RESET"
+  fi
+  printf '  %s%-11s%s %s%s%s\n' "$CLR_LABEL" "WHY" "$RESET" "$W" "$assessment" "$RESET"
+  [[ -z "$why" ]] || [[ "$why" == "$assessment" ]] || \
+    printf '%-14s%s%s%s\n' '' "$DIM" "↳ $why" "$RESET"
 
   if (( ecount > 0 )); then
-    printf '    %sEvidence:%s\n' "$CLR_LABEL" "$RESET"
+    printf '  %s%-11s%s\n' "$CLR_LABEL" "EVIDENCE" "$RESET"
     for e in "${evidences[@]}"; do
-      printf '      %s→ %s%s\n' "$CLR_ARROW" "$W" "$e" "$RESET"
+      printf '%-14s%s%s %s%s%s\n' '' "$CLR_ARROW" "⤷" "$Y" "$e" "$RESET"
     done
   fi
-
-  printf '    %sAssessment:%s\n' "$CLR_LABEL" "$RESET"
-  printf '      %s%s%s\n' "$W" "$assessment" "$RESET"
-
-  printf '    %sConfidence:%s %s%s%s\n' "$CLR_LABEL" "$RESET" "$C" "$confidence" "$RESET"
 
   if (( rcount > 0 )); then
-    printf '    %sRecommended:%s\n' "$CLR_LABEL" "$RESET"
+    printf '  %s%-11s%s\n' "$CLR_LABEL" "RECOMMENDED" "$RESET"
     for r in "${recommendations[@]}"; do
-      printf '      %s→ %s%s%s\n' "$CLR_ARROW" "$W" "$r" "$RESET"
+      printf '%-14s%s%s %s%s%s\n' '' "$CLR_ARROW" "⤷" "$C" "$r" "$RESET"
     done
   fi
+
+  printf '%-14s%s%s · Confidence %s · %s%s\n' '' "$DIM" "$cat_label" "$confidence" "$fid" "$RESET"
+  printf '%s%s%s\n' "$sev_color" "$(_rule)" "$RESET"
 }
 
 # ─── Finding Helpers ────────────────────────────────────────────────────────

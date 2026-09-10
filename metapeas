@@ -13,6 +13,7 @@ source "$ROOT/lib/recurse.sh"
 source "$ROOT/lib/rules.sh"
 source "$ROOT/lib/report.sh"
 source "$ROOT/lib/detect.sh"
+source "$ROOT/lib/juicy.sh"
 
 # ─── Usage ──────────────────────────────────────────────────────────────────
 usage() {
@@ -23,8 +24,8 @@ Developed by Whilmar Bitoco
 Usage: metapeas [options] <file|directory> [...]
 
 Options:
-  --quick             High-value first-pass checks (skip expensive analysis)
-  --deep              Enable all checks including expensive analysis (default)
+  --quick             High-value first-pass checks only (default; fast)
+  --deep              Enable all checks including expensive analysis (binwalk, LSB stego, sleuthkit)
   --json              Emit machine-readable JSON report
   --quiet             Show findings and summary only
   --output DIR        Store extracted artifacts and report data in DIR
@@ -32,6 +33,8 @@ Options:
   --max-size MB       Max extracted file size (default: 100)
   --max-files N       Max recursively analyzed artifacts (default: 200)
   --no-recurse        Disable recursive analysis
+  --no-juice          Disable juicy string/flag/credential pattern scan
+  --juice-max-mb N    Max bytes scanned for juicy patterns per artifact (default 512)
   --no-color          Disable terminal colors
   --version           Print version
   -h, --help          Show this help
@@ -45,7 +48,7 @@ USAGE
 }
 
 # ─── Parse Arguments ────────────────────────────────────────────────────────
-MODE="deep"
+MODE="quick"
 JSON=0
 QUIET=0
 RECURSE=1
@@ -54,6 +57,8 @@ MAX_SIZE_MB=100
 MAX_FILES=200
 OUT=""
 NO_COLOR="${NO_COLOR:-0}"
+JUICY_SCAN=1
+JUICE_MAX_MB=512
 TARGETS=()
 
 while (($#)); do
@@ -67,6 +72,8 @@ while (($#)); do
     --max-size)    MAX_SIZE_MB="${2:-}"; shift 2 ;;
     --max-files)   MAX_FILES="${2:-}"; shift 2 ;;
     --no-recurse)  RECURSE=0; shift ;;
+    --no-juice)    JUICY_SCAN=0; shift ;;
+    --juice-max-mb) JUICE_MAX_MB="${2:-}"; [[ -n "$JUICE_MAX_MB" ]] || die "--juice-max-mb requires a value"; shift 2 ;;
     --no-color)    NO_COLOR=1; export NO_COLOR=1; shift ;;
     --version)     echo "$VERSION"; exit 0 ;;
     -h|--help)     usage; exit 0 ;;
@@ -78,6 +85,7 @@ done
 ((${#TARGETS[@]})) || { usage; exit 1; }
 [[ "$MAX_DEPTH" =~ ^[0-9]+$ ]] || die "max-depth must be numeric"
 [[ "$MAX_SIZE_MB" =~ ^[0-9]+$ ]] || die "max-size must be numeric"
+[[ "$JUICE_MAX_MB" =~ ^[0-9]+$ ]] || die "juice-max-mb must be numeric"
 [[ "$MAX_FILES" =~ ^[0-9]+$ ]] || die "max-files must be numeric"
 
 # ─── Initialize Runtime ─────────────────────────────────────────────────────
@@ -91,40 +99,25 @@ correlate_init
 # ─── Banner ─────────────────────────────────────────────────────────────────
 banner "$VERSION"
 
-# ─── Collect Tool Versions ──────────────────────────────────────────────────
-for tool in file sha256sum md5sum strings xxd binwalk exiftool tshark capinfos \
-            fls mmls fsstat istat icat tsk_recover sgdisk fdisk \
-            vol volatility3 unzip 7z unrar tar \
-            pngcheck zsteg steghide stegseek foremost \
-            ffprobe pdfinfo pdftotext oleid objdump; do
-  check_tool "$tool" 2>/dev/null
-done
-
-# ─── Report Tool Versions ──────────────────────────────────────────────────
-report_tool_versions
+# ─── Collect Tool Availability (cheap) ──────────────────────────────────────
+probe_tools_available
 
 # ─── Process Targets ────────────────────────────────────────────────────────
 if (( JSON )); then
-  report_json_init "$VERSION"
-  first=1
+  : > "$TMPROOT/targets.tsv"
 fi
 
 for target in "${TARGETS[@]}"; do
   [[ -e "$target" ]] || { warn "Target does not exist: $target"; continue; }
 
-  if (( JSON )); then
-    (( first )) || printf ',' >> "$REPORT_JSON"
-    first=0
-    local_hash=$(sha256 "$target")
-    report_json_target "$target" "unknown" "$(file_magic "$target")" "$local_hash"
-  fi
-
   run_target "$target"
-done
 
-if (( JSON )); then
-  report_json_close_targets
-fi
+  if (( JSON )); then
+    local_hash=""
+    [[ -f "$target" ]] && local_hash=$(sha256 "$target")
+    printf '%s\t%s\t%s\t%s\n' "$target" "$LAST_TYPE" "$(file_magic "$target")" "$local_hash" >> "$TMPROOT/targets.tsv"
+  fi
+done
 
 # ─── Deduplicate Findings ──────────────────────────────────────────────────
 finding_deduplicate
@@ -168,5 +161,16 @@ if (( JSON )); then
   report_json_finalize
 fi
 
+# ─── Output Tool Versions (lazily probed during analysis) ──────────────────
+if ! (( JSON )); then
+  report_tool_versions
+fi
+
 finish_runtime "$JSON"
+
+# Nonexistent/empty targets (nothing analyzed) is an error condition.
+if (( ARTIFACTS == 0 )); then
+  warn "No artifacts were analyzed."
+  exit 1
+fi
 exit 0

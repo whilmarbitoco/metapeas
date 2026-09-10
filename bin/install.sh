@@ -3,6 +3,14 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 prefix="${1:-/usr/local}"
+WITH_DEPS=0
+for arg in "$@"; do
+  if [[ "$arg" == "--with-deps" ]]; then
+    WITH_DEPS=1
+  elif [[ "$arg" != "--" ]]; then
+    prefix="$arg"
+  fi
+done
 
 echo "Installing MetaPEAS to $prefix..."
 
@@ -45,3 +53,11 @@ echo ""
 echo "Verify installation:"
 echo "  $prefix/bin/metapeas --version"
 echo "  $prefix/bin/metapeas --help"
+echo ""
+if (( WITH_DEPS )); then
+  echo "Installing all tool dependencies..."
+  bash "$ROOT/bin/install-deps.sh"
+else
+  echo "Install tool dependencies anytime with:"
+  echo "  $ROOT/bin/install-deps.sh"
+fi

@@ -29,10 +29,10 @@ playbook_run() {
   shift
   local start_time end_time duration exit_code output=""
 
-  start_time=$(date +%s%N 2>/dev/null || echo "0")
+  start_time=$(date +%s%N 2>/dev/null || true)
   output=$("$@" 2>&1)
   exit_code=$?
-  end_time=$(date +%s%N 2>/dev/null || echo "0")
+  end_time=$(date +%s%N 2>/dev/null || true)
 
   if [[ "$start_time" != "0" ]] && [[ "$end_time" != "0" ]]; then
     duration=$(( (end_time - start_time) / 1000000 ))
@@ -92,6 +92,30 @@ analyze_file_strings() {
   if cmd_exists strings; then
     strings -n 8 "$f" 2>/dev/null | grep -Ei "$pattern" | head -n "$max"
   fi
+}
+
+# Fast native signature scan (instant, no external tools). Returns grep -aobP
+# hits (offset:hexmatch) for embedded archives/executables/media, skipping the
+# file's own signature at offset 0. Used as the quick primary check before the
+# much slower binwalk scan.
+fast_embedded_scan() {
+  local f="$1"
+  grep -aobP \
+    '\x50\x4b\x03\x04|\x50\x4b\x05\x06|\x52\x61\x72\x21\x1a\x07' \
+    '\x1f\x8b\x08|\x7f\x45\x4c\x46|\x4d\x5a\x90\x00|\x37\x7a\xbc\xaf\x27\x1c' \
+    '\xfd\x37\x7a\x58\x5a\x00|\xca\xfe\xba\xbe|\xfe\xed\xfa\xce|\xfe\xed\xfa\xcf' \
+    '\x47\x49\x46\x38\x37\x61|\x47\x49\x46\x38\x39\x61|\x49\x44\x33\x03|\x49\x44\x33\x04' \
+    "$f" 2>/dev/null | awk -F: '$1 > 0 { print }'
+}
+
+# Runs binwalk bounded and quiet (no tee leakage). Writes full output to $out if
+# provided and echoes the compact signature summary.
+bounded_binwalk() {
+  local f="$1" out="${2:-}"
+  local raw
+  raw=$(timeout 15 binwalk "$f" 2>/dev/null)
+  [[ -n "$out" ]] && printf '%s\n' "$raw" > "$out"
+  printf '%s\n' "$raw" | grep -E '^\s*[0-9]+\s+0x|DECIMAL' | head -80
 }
 
 analyze_file_hashes() {

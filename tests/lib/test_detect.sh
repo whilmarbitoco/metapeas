@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # MetaPEAS — Test Suite for Artifact Detection
 set -e
-source "$(dirname "$0")/helpers.sh"
+source "$(dirname "$0")/../helpers.sh"
 
 test_suite_start "Artifact Detection Tests"
 

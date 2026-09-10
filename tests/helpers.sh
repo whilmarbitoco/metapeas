@@ -155,6 +155,121 @@ create_test_wav() {
 
 # ─── Test Summary ───────────────────────────────────────────────────────────
 
+create_test_pcap() {
+  local out="$1"
+  if command -v text2pcap >/dev/null 2>&1; then
+    local payload
+    payload=$(mktemp)
+    printf 'GET / HTTP/1.1\r\nHost: example.com\r\npassword=secret123\r\n\r\n' > "$payload"
+    text2pcap -q -F pcap -T 52341,80 "$payload" "$out" >/dev/null 2>&1
+    rm -f "$payload"
+    return 0
+  fi
+  printf '\xd4\xc3\xb2\xa1\x02\x00\x04\x00\x00\x00\x00\x00\x00\x00\x00\x00' > "$out"
+  printf '\xff\xff\x00\x00\x01\x00\x00\x00' >> "$out"
+  printf '\x00\x00\x00\x00\x00\x00\x00\x00\x2a\x00\x00\x00\x2a\x00\x00\x00' >> "$out"
+  printf '\x00\x11\x22\x33\x44\x55\x66\x77\x88\x99\xaa\xbb\x08\x00\x45\x00' >> "$out"
+  printf '\x00\x1c\x00\x01\x00\x00\x40\x06\x00\x00\xc0\xa8\x01\x01\xc0\xa8' >> "$out"
+  printf '\x01\x02\xcc\x65\x00\x50\x00\x00\x00\x00\x00\x00\x00\x00\x50\x02' >> "$out"
+  printf '\x20\x00\x00\x00\x00\x00' >> "$out"
+}
+
+create_test_ext4() {
+  local out="$1"
+  local rootdir
+  rootdir=$(mktemp -d)
+  mkdir -p "$rootdir/etc"
+  printf 'root:x:0:0:root:/root:/bin/bash\n' > "$rootdir/etc/passwd"
+  truncate -s 16M "$out"
+  if command -v mke2fs >/dev/null 2>&1; then
+    mke2fs -q -F -d "$rootdir" -t ext4 "$out" >/dev/null 2>&1
+    rc=$?
+  else
+    rc=1
+  fi
+  rm -rf "$rootdir"
+  return "$rc"
+}
+
+create_test_ntfs() {
+  local out="$1"
+  truncate -s 12M "$out"
+  if command -v mkntfs >/dev/null 2>&1; then
+    mkntfs -F -q -L TESTVOL "$out" >/dev/null 2>&1
+  fi
+}
+
+create_test_mp4() {
+  local out="$1"
+  if command -v ffmpeg >/dev/null 2>&1; then
+    ffmpeg -hide_banner -loglevel error -f lavfi \
+      -i 'testsrc=duration=1:size=160x120:rate=5' \
+      -c:v libx264 -preset veryfast -pix_fmt yuv420p -y "$out" >/dev/null 2>&1
+  fi
+}
+
+create_test_zip() {
+  local out="$1" entry="$2" content="$3"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$out" "$entry" "$content" <<'PY'
+import sys, zipfile
+out, entry, content = sys.argv[1], sys.argv[2], sys.argv[3]
+with zipfile.ZipFile(out, 'w', zipfile.ZIP_STORED) as z:
+    z.writestr(entry, content)
+PY
+  fi
+}
+
+create_test_sqlite() {
+  local out="$1"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$out" <<'PY'
+import sqlite3, sys
+out = sys.argv[1]
+conn = sqlite3.connect(out)
+c = conn.cursor()
+c.execute('CREATE TABLE users (id INTEGER, username TEXT, passwd_hash TEXT)')
+c.execute('CREATE TABLE api_tokens (account TEXT, token TEXT)')
+c.execute('CREATE TABLE visits (id INTEGER, url TEXT)')
+conn.commit()
+conn.close()
+PY
+  fi
+}
+
+create_test_docx() {
+  local out="$1"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$out" <<'PY'
+import sys, zipfile
+out = sys.argv[1]
+parts = {
+  '[Content_Types].xml':
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+    '<Default Extension="xml" ContentType="application/xml"/>'
+    '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+    '</Types>',
+  '_rels/.rels':
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+    '</Relationships>',
+  'word/document.xml':
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+    '<w:body><w:p><w:r><w:t>secret key = sk-abc123def456</w:t></w:r></w:p></w:body></w:document>',
+}
+with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
+    for name, data in parts.items():
+        z.writestr(name, data)
+PY
+  fi
+}
+
+# ─── Test Summary ───────────────────────────────────────────────────────────
+
 PASS_COUNT=0
 FAIL_COUNT=0
 SKIP_COUNT=0

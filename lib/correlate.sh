@@ -67,7 +67,7 @@ correlate_build_chains() {
   while IFS=$'\t' read -r ts src etype detail fid; do
     # Convert timestamp to epoch for comparison
     local epoch
-    epoch=$(date -d "$ts" +%s 2>/dev/null || echo "0")
+    epoch=$(date -d "$ts" +%s 2>/dev/null || true)
 
     if [[ -z "$chain_start" ]]; then
       # Start a new chain

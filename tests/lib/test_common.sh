@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # MetaPEAS — Test Suite for Core Library Functions
 set -e
-source "$(dirname "$0")/helpers.sh"
+source "$(dirname "$0")/../helpers.sh"
 
 test_suite_start "Core Library Tests"
 
@@ -12,6 +12,7 @@ trap 'rm -rf "$TMP"' EXIT
 source "$ROOT_DIR/lib/common.sh"
 QUIET=1
 TMPROOT="$TMP"
+mkdir -p "$TMP/findings_store"
 : > "$TMP/findings_store/.placeholder"
 
 # ─── Test: sha256 ───────────────────────────────────────────────────────────

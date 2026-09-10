@@ -63,35 +63,54 @@ banner() {
 
 # ─── Tool Management ────────────────────────────────────────────────────────
 declare -A TOOL_VERSIONS
-declare -A EVIDENCE_SOURCES
+declare -A TOOL_AVAILABLE
+declare -a TOOL_LIST=(
+  file sha256sum md5sum strings xxd binwalk exiftool tshark capinfos \
+  fls mmls fsstat istat icat tsk_recover sgdisk fdisk \
+  vol volatility3 unzip 7z unrar tar \
+  pngcheck zsteg steghide stegseek foremost \
+  ffprobe pdfinfo pdftotext oleid objdump
+)
 
 cmd_exists() { command -v "$1" >/dev/null 2>&1; }
 
+# Cheap startup scan: existence only (never runs slow version probes here).
+probe_tools_available() {
+  local tool
+  for tool in "${TOOL_LIST[@]}"; do
+    cmd_exists "$tool" && TOOL_AVAILABLE["$tool"]=1
+  done
+}
+
 check_tool() {
   local tool="$1"
-  if cmd_exists "$tool"; then
-    local ver=""
-    case "$tool" in
-      tshark) ver=$(tshark --version 2>/dev/null | head -1 | awk '{print $2}') ;;
-      capinfos) ver=$(capinfos --version 2>/dev/null | head -1 | awk '{print $2}') ;;
-      exiftool) ver=$(exiftool -ver 2>/dev/null) ;;
-      vol|volatility3|volatility)
-        if cmd_exists vol; then ver=$(vol --version 2>/dev/null | head -1)
-        elif cmd_exists volatility3; then ver=$(volatility3 --version 2>/dev/null | head -1)
-        else ver=$(volatility --version 2>/dev/null | head -1); fi ;;
-      binwalk) ver=$(binwalk 2>&1 | grep -oP 'Binwalk v\K[0-9.]+' || echo "unknown") ;;
-      pngcheck) ver=$(pngcheck -v 2>&1 | head -1 | grep -oP '[0-9.]+' || echo "unknown") ;;
-      zsteg) ver=$(zsteg --version 2>&1 | head -1 || echo "unknown") ;;
-      steghide) ver=$(steghide --version 2>&1 | head -1 || echo "unknown") ;;
-      stegseek) ver=$(stegseek --version 2>&1 | head -1 || echo "unknown") ;;
-      foremost) ver=$(foremost -V 2>&1 | head -1 || echo "unknown") ;;
-      *) ver=$("$tool" --version 2>/dev/null | head -1 || echo "unknown") ;;
-    esac
-    TOOL_VERSIONS["$tool"]="$ver"
-    return 0
-  else
+  if ! cmd_exists "$tool"; then
     return 1
   fi
+  TOOL_AVAILABLE["$tool"]=1
+  # Session cache: avoid re-running slow version probes for the same tool.
+  [[ -n "${TOOL_VERSIONS["$tool"]:-}" ]] && return 0
+
+  local ver=""
+  case "$tool" in
+    binwalk)  ver="installed" ;;  # binwalk python startup is ~1.7s; probe once, cheap
+    tshark)   ver=$(tshark --version 2>/dev/null | head -1 | awk '{print $2}') ;;
+    capinfos) ver=$(capinfos --version 2>/dev/null | head -1 | awk '{print $2}') ;;
+    exiftool) ver=$(exiftool -ver 2>/dev/null) ;;
+    vol|volatility3|volatility)
+      if cmd_exists vol; then ver=$(vol --version 2>/dev/null | head -1)
+      elif cmd_exists volatility3; then ver=$(volatility3 --version 2>/dev/null | head -1)
+      else ver=$(volatility --version 2>/dev/null | head -1); fi ;;
+    pngcheck) ver=$(pngcheck -v 2>&1 | head -1 | grep -oP '[0-9.]+' || echo "unknown") ;;
+    zsteg)    ver=$(zsteg --version 2>&1 | head -1) ;;
+    steghide) ver=$(steghide --version 2>&1 | head -1) ;;
+    stegseek) ver=$(stegseek --version 2>&1 | head -1) ;;
+    foremost) ver=$(foremost -V 2>&1 | head -1) ;;
+    ffprobe)  ver=$(ffprobe -version 2>/dev/null | head -1 | awk '{print $3}') ;;
+    *)        ver=$("$tool" --version 2>/dev/null | head -1) ;;
+  esac
+  TOOL_VERSIONS["$tool"]="${ver:-unknown}"
+  return 0
 }
 
 require_tool() {
@@ -119,7 +138,7 @@ md5_hash() {
   else echo "unknown"; fi
 }
 
-size_bytes() { stat -c '%s' "$1" 2>/dev/null || stat -f '%z' "$1" 2>/dev/null || echo 0; }
+size_bytes() { stat -c '%s' "$1" 2>/dev/null || stat -f '%z' "$1" 2>/dev/null || true; }
 
 size_h() {
   local bytes
@@ -192,28 +211,17 @@ entropy_calc() {
   local f="$1"
   local max_bytes="${2:-65536}"
   if [[ ! -r "$f" ]]; then echo "0.0000"; return; fi
-  dd if="$f" bs=1 count="$max_bytes" 2>/dev/null | \
-    od -A n -t u1 | tr ' ' '\n' | grep -v '^$' | \
-    awk '{
-      freq[$1]++
-      total++
-    }
-    END {
-      if (total == 0) { print "0.0000"; exit }
-      entropy = 0
-      for (i = 0; i <= 255; i++) {
-        if (freq[i] > 0) {
-          p = freq[i] / total
-          entropy -= p * log(p) / log(2)
-        }
-      }
-      printf "%.4f", entropy
-    }'
+  head -c "$max_bytes" "$f" 2>/dev/null | _entropy_awk
 }
 
 section_entropy() {
   local f="$1" offset="$2" length="$3"
-  dd if="$f" bs=1 skip="$offset" count="$length" 2>/dev/null | \
+  local sample=$(( length > 65536 ? 65536 : length ))
+  (( sample <= 0 )) && { echo "0.0000"; return; }
+  head -c "$(( offset + sample ))" "$f" 2>/dev/null | tail -c "$sample" | _entropy_awk
+}
+
+_entropy_awk() {
     od -A n -t u1 | tr ' ' '\n' | grep -v '^$' | \
     awk '{
       freq[$1]++
@@ -259,6 +267,7 @@ POTENTIAL=0
 INTERESTING=0
 NORMAL=0
 ARTIFACTS=0
+LAST_TYPE="unknown"
 CURRENT_DEPTH=0
 declare -A TOOL_VERSIONS
 declare -A EVIDENCE_SOURCES
@@ -287,6 +296,18 @@ finish_runtime() {
     # Build JSON report
     printf '{"metapeas_version":"%s",' "$VERSION" > "$REPORT_JSON"
     printf '"targets":[' >> "$REPORT_JSON"
+
+    if [[ -f "$TMPROOT/targets.tsv" ]]; then
+      local first=1 tpath ttype tmagic thash
+      while IFS=$'\t' read -r tpath ttype tmagic thash; do
+        [[ -n "$tpath" ]] || continue
+        (( first )) || printf ',' >> "$REPORT_JSON"
+        first=0
+        printf '{"path":%s,"type":%s,"magic":%s,"hash":%s}' \
+          "$(_json_escape "$tpath")" "$(_json_escape "$ttype")" \
+          "$(_json_escape "$tmagic")" "$(_json_escape "$thash")" >> "$REPORT_JSON"
+      done < "$TMPROOT/targets.tsv"
+    fi
 
     # Emit findings JSON
     printf '],"findings":[' >> "$REPORT_JSON"

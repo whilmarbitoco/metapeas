@@ -10,7 +10,7 @@ test_suite_start "MetaPEAS Smoke Tests"
 
 # ─── Test 1: Basic PNG identification ───────────────────────────────────────
 create_test_png "$TMP/test.png"
-output=$("$ROOT/metapeas" --no-color --quiet "$TMP/test.png" 2>&1)
+output=$("$ROOT/metapeas" --no-color "$TMP/test.png" 2>&1)
 exit_code=$?
 assert_exit_code 0 $exit_code "PNG runs without error"
 assert_contains "$output" "image" "PNG identified as image type"
@@ -93,8 +93,48 @@ exit_code=$?
 assert_exit_code 0 $exit_code "Directory scan runs without error"
 
 # ─── Test 15: Nonexistent target ───────────────────────────────────────────
+set +e
 output=$("$ROOT/metapeas" --no-color --quiet "$TMP/nonexistent.dd" 2>&1)
 exit_code=$?
+set -e
 assert_exit_code 1 $exit_code "Nonexistent target exits with error"
+
+# ─── Test 16: Deep multi-type directory scan ────────────────────────────────
+mkdir -p "$TMP/alltypes"
+create_test_pcap "$TMP/alltypes/cluster.pcap"
+create_test_ext4 "$TMP/alltypes/fs-ext4.dd"
+create_test_ntfs "$TMP/alltypes/fs-ntfs.dd"
+create_test_mp4 "$TMP/alltypes/video.mp4"
+create_test_docx "$TMP/alltypes/sample.docx"
+create_test_sqlite "$TMP/alltypes/stats.db"
+output=$("$ROOT/metapeas" --deep --no-color "$TMP/alltypes" 2>&1)
+exit_code=$?
+assert_exit_code 0 $exit_code "Deep directory scan runs without error"
+assert_contains "$output" "pcap" "PCAP identified as pcap type"
+assert_contains "$output" "ext4" "Ext4 image identified"
+assert_contains "$output" "NTFS" "NTFS volume identified"
+assert_contains "$output" "video" "MP4 identified as video type"
+assert_contains "$output" "document" "DOCX identified as document type"
+assert_contains "$output" "database" "SQLite DB identified as database type"
+
+# ─── Test 17: Juicy string/flag/credential pattern scan ─────────────────────
+mkdir -p "$TMP/juicy"
+printf 'picoCTF{juice_pico_test}\nflag{pico}\nH4G{juice_hag_test}\n' > "$TMP/juicy/flag.txt"
+printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----\n' > "$TMP/juicy/id_rsa"
+printf 'AWS_ACCESS_KEY_ID=AKIAJUICETESTINGKEYA\npassword=hunter2secret\n' > "$TMP/juicy/creds.txt"
+create_test_zip "$TMP/juicy/secrets.zip" "notes.txt" "user:pass\nflag{nested_recursive_flag}"
+output=$("$ROOT/metapeas" --no-color "$TMP/juicy" 2>&1)
+exit_code=$?
+assert_exit_code 0 $exit_code "Juicy scan directory runs without error"
+assert_contains "$output" "Juicy strings: CTF flag" "CTF flag pattern (picoCTF/H4G) detected in strings"
+assert_contains "$output" "Flag artifact filename" "flag.txt filename flagged"
+assert_contains "$output" "SSH/PGP private key" "SSH private key material detected"
+assert_contains "$output" "SSH identity artifact" "id_rsa filename flagged"
+assert_contains "$output" "flag{nested_recursive_flag}" "Recursive flag detected inside zip"
+assert_contains "$output" "Cloud/API key" "AWS AKIA key detected"
+
+# ─── Test 18: --no-juice disables pattern scan ──────────────────────────────
+output=$("$ROOT/metapeas" --no-color --no-juice "$TMP/juicy" 2>&1)
+assert_not_contains "$output" "Juicy strings: CTF flag" "--no-juice disables CTF flag scan"
 
 test_suite_end
