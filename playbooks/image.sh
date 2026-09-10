@@ -64,6 +64,44 @@ _image_check_metadata() {
     log_dim "  GPS coordinates present in metadata — may reveal location"
   fi
 
+  # ── Notable / non-standard metadata fields ────────────────────────────────
+  # Surface fields that routinely carry hidden values (License, UserComment,
+  # ImageDescription, Copyright, Artist, ...) even in quick mode, and flag any
+  # whose value looks like an encoded (base64) payload.
+  local notable
+  notable=$(printf '%s\n' "$meta" \
+    | grep -aiE 'License|UserComment|ImageDescription|^Description|Copyrights?|^Artist|OwnerName|By-line|XPTitle|XPComment|^Note|^Warning|^Comment|^Software' \
+    | grep -aviE 'File Name|Directory|File Size' \
+    | head -8 || true)
+
+  if [[ -n "$notable" ]]; then
+    log_value "Notable metadata fields" "$(printf '%s\n' "$notable" | grep -c .)"
+    local nf
+    while IFS= read -r nf; do
+      [[ -n "$nf" ]] && log_arrow "$(_evidence_highlight_line "$nf")"
+    done <<< "$notable"
+
+    # Flag fields whose value is a long base64-style string (encoded payload)
+    local enc_of
+    enc_of=$(printf '%s\n' "$notable" | grep -aoP '(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{24,}={0,2}(?![A-Za-z0-9+/=])' | head -1 || true)
+    if [[ -n "$enc_of" ]]; then
+      local field_line field_name
+      field_line=$(printf '%s\n' "$notable" | grep -aF "$enc_of" | head -1)
+      field_name=$(printf '%s' "$field_line" | awk -F': ' '{print $1}' | awk '{print $NF}')
+      finding_detailed \
+        "POTENTIAL" \
+        "$CATEGORY_HIDDEN_DATA" \
+        "Encoded data in image metadata field" \
+        "$f" \
+        "A metadata field (${field_name:-unknown}) contains a long base64-style value. Encoded content in EXIF/IPTC/XMP fields is a classic flag-hiding technique and often pairs with an encoded artifact name." \
+        "MEDIUM" \
+        --evidence "$field_line" \
+        --evidence "Encoded token: ${enc_of}" \
+        --recommend "Base64-decode the field value and check for CTF flags or credentials" \
+        --recommend "Inspect all metadata fields for similar encoded values"
+    fi
+  fi
+
   correlate_event_record "$(date -u '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" \
     "file" "ANALYZE" "Image metadata extracted for $(basename "$f")" ""
 }

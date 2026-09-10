@@ -8,6 +8,9 @@
 JUICY_SCAN="${JUICY_SCAN:-1}"
 JUICE_MAX_MB="${JUICE_MAX_MB:-512}"
 
+# Base64-encoded flag hits found in the current artifact (shared with juicy_scan).
+JUICE_B64_HITS=0
+
 # ─── Pattern Groups ─────────────────────────────────────────────────────────
 # Each group: LABEL | SEV | CAT | RE (PCRE). Group sets are selected per module.
 
@@ -231,6 +234,46 @@ _juicy_filename_finding() {
     --recommend "Check for related renames, copies, or exfiltration routes"
 }
 
+# ─── Base64-Encoded Flag Detection ──────────────────────────────────────────
+# Flags are often stored obfuscated in EXIF/IPTC metadata, comments, or stego
+# payloads. Decodes base64-looking strings in the artifact and reports any that
+# decode to a CTF flag pattern. Bounded and low-noise: only fired when the
+# decoded bytes actually contain a flag. Sets JUICE_B64_HITS for callers.
+_juicy_base64_flags() {
+  local f="$1" module="$2" cache="$3"
+  local toks tok dec flag ctx
+  toks=$(grep -aoP '(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{24,}={0,2}(?![A-Za-z0-9+/=])' "$cache" 2>/dev/null \
+    | awk 'length($0) <= 300' | head -n 3000 | sort -u | head -n 25 || true)
+  [[ -n "$toks" ]] || return 0
+
+  while IFS= read -r tok; do
+    [[ -n "$tok" ]] || continue
+    (( ${#tok} % 4 == 1 )) && continue
+
+    dec=$(printf '%s' "$tok" | base64 -d 2>/dev/null || true)
+    [[ -n "$dec" ]] || continue
+    flag=$(printf '%s' "$dec" | grep -aoP "${JUICY_GROUP_RE[flags]}" 2>/dev/null | head -1 || true)
+    [[ -n "$flag" ]] || continue
+
+    ctx=$(_juicy_context_line "$cache" "$tok" 2>/dev/null || true)
+    finding_detailed \
+      "HIGH" "$CATEGORY_HIDDEN_DATA" \
+      "Base64-encoded CTF flag in artifact" \
+      "$f" \
+      "A base64 string in the artifact decodes to a CTF flag, indicating the flag value was encoded/obfuscated in place — common in EXIF/IPTC fields, XML/XMP comments, registry values, and stego payloads." \
+      "HIGH" \
+      --evidence "Matched: ${flag}" \
+      --evidence "Encoded: ${tok}" \
+      ${ctx:+--evidence "Context: ${ctx}"} \
+      --recommend "Decode and submit the flag; record the metadata field or byte offset where it surfaced" \
+      --recommend "Scan the same field for further base64/hex-encoded values"
+
+    JUICE_B64_HITS=$((JUICE_B64_HITS + 1))
+    (( JUICE_B64_HITS >= 5 )) && break
+  done <<< "$toks"
+  return 0
+}
+
 # ─── Filename Scan (cheap, always on) ───────────────────────────────────────
 _juicy_filename_scan() {
   local f="$1"
@@ -275,7 +318,7 @@ juicy_scan() {
   local groups module_group
   groups=$(_juicy_groups_for "$module")
 
-  local matched=0 high=0
+  local matched=0 high=0 b64hits=0
   local group re sev cat label hits lines cap ctx
   cap=8
   [[ "$MODE" == "quick" ]] && cap=5
@@ -315,8 +358,13 @@ juicy_scan() {
     fi
   done
 
+  # Base64-encoded flags (e.g. EXIF License field holding an encoded flag)
+  JUICE_B64_HITS=0
+  _juicy_base64_flags "$f" "$module" "$cache"
+  b64hits=$JUICE_B64_HITS
+
   # Aggregated severity rules
-  if (( high > 0 )); then
+  if (( high > 0 )) || (( b64hits > 0 )); then
     finding_detailed \
       "HIGH" "$CATEGORY_CREDENTIAL_ACCESS" \
       "High-value secret material present in artifact" \
@@ -340,7 +388,7 @@ juicy_scan() {
       --recommend "Review artifact origin and capture context"
   fi
 
-  if (( matched == 0 )) && ! (( QUIET )); then
+  if (( matched == 0 )) && (( b64hits == 0 )) && ! (( QUIET )); then
     check_result_none "Juicy patterns ($module)"
   fi
 }

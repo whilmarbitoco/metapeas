@@ -156,4 +156,14 @@ output=$("$ROOT/metapeas" --no-color "$TMP/juicyh" 2>&1)
 assert_not_contains "$output" $'\033[' "No ANSI color codes anywhere with --no-color"
 assert_contains "$output" "Context: 1:export PASSWORD=hunter2secret APP=tool picoCTF{sneak_peek_flag}" "Context peek still visible without colors"
 
+# ─── Test 21: Base64-encoded flag detection (EXIF License case) ─────────────
+mkdir -p "$TMP/b64"
+printf "License                         : cGljb0NURnt0aGVfbTN0YWRhdGFfMXNfbW9kaWZpZWR9\n" > "$TMP/b64/license.txt"
+output=$("$ROOT/metapeas" --no-color "$TMP/b64" 2>&1)
+exit_code=$?
+assert_exit_code 0 $exit_code "Base64 flag run without error"
+assert_contains "$output" "Base64-encoded CTF flag" "Base64-encoded flag detected"
+assert_contains "$output" "picoCTF{the_m3tadata_1s_modified}" "Decoded flag value surfaced"
+assert_contains "$output" "Encoded: cGljb0NURnt0aGVfbTN0YWRhdGFfMXNfbW9kaWZpZWR9" "Encoded token shown as evidence"
+
 test_suite_end
