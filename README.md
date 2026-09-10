@@ -1,0 +1,112 @@
+# MetaPEAS
+
+MetaPEAS is a methodology-driven digital forensics and incident-response triage CLI. It identifies common evidence types, performs a standardized first-pass examination, surfaces potentially significant findings, and recommends the next investigative action.
+
+Developed by **Whilmar Bitoco**.
+
+It is deliberately an orchestration tool: established utilities do the low-level parsing while MetaPEAS decides what to examine and how findings should be presented.
+
+## Install
+
+```bash
+sudo ./bin/install.sh
+```
+
+Or manually:
+
+```bash
+sudo install -m 0755 metapeas /usr/local/bin/metapeas
+sudo cp -r lib playbooks rules /usr/local/share/metapeas/
+```
+
+The simplest development invocation is:
+
+```bash
+./metapeas evidence.dd
+```
+
+## Usage
+
+```bash
+metapeas <artifact>
+metapeas --quick <artifact>
+metapeas --deep <artifact>
+metapeas --json --output ./report <artifact>
+metapeas --no-recurse <artifact>
+```
+
+## Options
+
+| Flag | Description |
+|------|-------------|
+| `--quick` | High-value first-pass checks (skip expensive analysis) |
+| `--deep` | Enable all checks including expensive analysis (default) |
+| `--json` | Emit machine-readable JSON report |
+| `--quiet` | Show findings and summary only |
+| `--output DIR` | Store extracted artifacts and report data in DIR |
+| `--max-depth N` | Recursive analysis depth (default: 4) |
+| `--max-size MB` | Max extracted file size (default: 100) |
+| `--max-files N` | Max recursively analyzed artifacts (default: 200) |
+| `--no-recurse` | Disable recursive analysis |
+| `--no-color` | Disable terminal colors |
+
+## Supported playbooks
+
+- **Disk images / filesystems** — partition analysis, NTFS (MFT, USN, ADS, timestamps, Recycle Bin), deleted data recovery
+- **Windows artifacts** — Prefetch, Amcache, Shimcache, Event Logs, Registry (Run keys, services), LNK, Jump Lists, Browser history, SRUM
+- **Linux filesystem** — auth logs, cron, systemd, SSH, shell history, persistence mechanisms
+- **PCAP / PCAPNG** — protocol hierarchy, DNS tunneling detection, HTTP analysis, TLS beaconing, SMB lateral movement, credential extraction
+- **Images and steganography** — metadata, structure validation, appended data, PNG chunks, LSB analysis, steghide/stegseek
+- **Audio** — container analysis, embedded data, signal patterns, format-specific checks
+- **Video** — stream enumeration, subtitle extraction, attachment detection, frame analysis
+- **Archives** — integrity verification, zip bomb detection, path traversal, encryption detection, recursive extraction
+- **Documents** — PDF JavaScript/auto-open, Office VBA/OLE/DDE, external relationships, metadata
+- **Memory dumps** — Volatility 3 integration (processes, network, malfind, DLLs, registry, cmdscan)
+- **Executables** — PE/ELF analysis, section entropy, import analysis, packing detection, signature verification
+
+## Recommended dependencies
+
+**Core:** `file`, `sha256sum`, `find`, `awk`, `grep`, `sed`, `stat`, `xxd`, `dd`
+
+**Disk:** `mmls`, `fsstat`, `fls`, `fdisk`, `sgdisk`, `tsk_recover`, `istat`, `icat`
+
+**Network:** `tshark`, `capinfos`
+
+**Images:** `exiftool`, `binwalk`, `pngcheck`, `zsteg`, `steghide`, `stegseek`, `foremost`
+
+**Audio/video:** `ffprobe`, `ffmpeg`
+
+**Archives:** `unzip`, `7z`, `tar`, `unrar`
+
+**Documents:** `pdfinfo`, `pdftotext`, `oletools` (`oleid`)
+
+**Memory:** Volatility 3 (`vol`)
+
+**Executables:** `objdump`, `strings`
+
+## Philosophy
+
+MetaPEAS uses the pipeline:
+
+```
+IDENTIFY → VALIDATE → EXAMINE → ANALYZE → CORRELATE → ASSESS → RECOMMEND → RECURSE → REPORT
+```
+
+It uses conservative language such as **potential**, rather than treating every anomaly as proof of malicious activity.
+
+## Testing
+
+```bash
+# Run all tests
+./tests/smoke.sh
+
+# Run library unit tests
+./tests/lib/test_common.sh
+./tests/lib/test_findings.sh
+./tests/lib/test_detect.sh
+./tests/lib/test_recurse.sh
+```
+
+## Safety and evidence handling
+
+MetaPEAS is a triage tool. It should be run against forensic copies whenever possible. It does not modify evidence intentionally, but extraction is performed into a separate output directory. For legal/forensic work, preserve original evidence and document hashes, acquisition details and any deviations from procedure.

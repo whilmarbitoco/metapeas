@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+set -e
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+source "$ROOT/tests/helpers.sh"
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+test_suite_start "MetaPEAS Smoke Tests"
+
+# ─── Test 1: Basic PNG identification ───────────────────────────────────────
+create_test_png "$TMP/test.png"
+output=$("$ROOT/metapeas" --no-color --quiet "$TMP/test.png" 2>&1)
+exit_code=$?
+assert_exit_code 0 $exit_code "PNG runs without error"
+assert_contains "$output" "image" "PNG identified as image type"
+
+# ─── Test 2: Basic text file (unknown type) ────────────────────────────────
+printf 'hello\nflag{smoke_test}\n' > "$TMP/test.txt"
+output=$("$ROOT/metapeas" --no-color --quiet "$TMP/test.txt" 2>&1)
+exit_code=$?
+assert_exit_code 0 $exit_code "Text file runs without error"
+
+# ─── Test 3: JSON output mode ──────────────────────────────────────────────
+output=$("$ROOT/metapeas" --no-color --json --output "$TMP/json_out" "$TMP/test.png" 2>&1)
+exit_code=$?
+assert_exit_code 0 $exit_code "JSON mode runs without error"
+assert_file_exists "$TMP/json_out/report.json" "JSON report file created"
+assert_json_valid "$TMP/json_out/report.json" "JSON report is valid"
+
+# ─── Test 4: Banner is printed ─────────────────────────────────────────────
+output=$("$ROOT/metapeas" --no-color "$TMP/test.png" 2>&1)
+assert_contains "$output" "MetaPEAS" "Banner contains MetaPEAS"
+assert_contains "$output" "Whilmar Bitoco" "Banner contains developer name"
+
+# ─── Test 5: Version flag ──────────────────────────────────────────────────
+output=$("$ROOT/metapeas" --version 2>&1)
+exit_code=$?
+assert_exit_code 0 $exit_code "--version runs without error"
+assert_contains "$output" "0.2.0" "Version reports 0.2.0"
+
+# ─── Test 6: Help flag ─────────────────────────────────────────────────────
+output=$("$ROOT/metapeas" --help 2>&1)
+exit_code=$?
+assert_exit_code 0 $exit_code "--help runs without error"
+assert_contains "$output" "Usage" "Help output contains Usage"
+
+# ─── Test 7: JPEG identification ───────────────────────────────────────────
+create_test_jpeg "$TMP/test.jpg"
+output=$("$ROOT/metapeas" --no-color --quiet "$TMP/test.jpg" 2>&1)
+exit_code=$?
+assert_exit_code 0 $exit_code "JPEG runs without error"
+
+# ─── Test 8: PDF identification ────────────────────────────────────────────
+create_test_pdf "$TMP/test.pdf"
+output=$("$ROOT/metapeas" --no-color --quiet "$TMP/test.pdf" 2>&1)
+exit_code=$?
+assert_exit_code 0 $exit_code "PDF runs without error"
+
+# ─── Test 9: ELF identification ────────────────────────────────────────────
+create_test_elf "$TMP/test.elf"
+output=$("$ROOT/metapeas" --no-color --quiet "$TMP/test.elf" 2>&1)
+exit_code=$?
+assert_exit_code 0 $exit_code "ELF runs without error"
+
+# ─── Test 10: ZIP identification ───────────────────────────────────────────
+create_test_zip "$TMP/test.zip" "secret_data"
+output=$("$ROOT/metapeas" --no-color --quiet "$TMP/test.zip" 2>&1)
+exit_code=$?
+assert_exit_code 0 $exit_code "ZIP runs without error"
+
+# ─── Test 11: WAV identification ───────────────────────────────────────────
+create_test_wav "$TMP/test.wav"
+output=$("$ROOT/metapeas" --no-color --quiet "$TMP/test.wav" 2>&1)
+exit_code=$?
+assert_exit_code 0 $exit_code "WAV runs without error"
+
+# ─── Test 12: --no-color works ─────────────────────────────────────────────
+output=$("$ROOT/metapeas" --no-color --quiet "$TMP/test.png" 2>&1)
+assert_not_contains "$output" $'\033[31m' "No ANSI color codes with --no-color"
+
+# ─── Test 13: Multiple targets ─────────────────────────────────────────────
+output=$("$ROOT/metapeas" --no-color --quiet "$TMP/test.png" "$TMP/test.pdf" 2>&1)
+exit_code=$?
+assert_exit_code 0 $exit_code "Multiple targets runs without error"
+
+# ─── Test 14: Directory scan ────────────────────────────────────────────────
+mkdir -p "$TMP/evidence"
+cp "$TMP/test.png" "$TMP/evidence/"
+cp "$TMP/test.pdf" "$TMP/evidence/"
+output=$("$ROOT/metapeas" --no-color --quiet "$TMP/evidence/" 2>&1)
+exit_code=$?
+assert_exit_code 0 $exit_code "Directory scan runs without error"
+
+# ─── Test 15: Nonexistent target ───────────────────────────────────────────
+output=$("$ROOT/metapeas" --no-color --quiet "$TMP/nonexistent.dd" 2>&1)
+exit_code=$?
+assert_exit_code 1 $exit_code "Nonexistent target exits with error"
+
+test_suite_end

@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# MetaPEAS Rules — Steganography Detection
+# Condition thresholds for image steganography analysis
+
+RULE_APPENDED_DATA() {
+  local has_data="$1"
+  [[ "$has_data" == "1" ]]
+}
+RULE_APPENDED_DATA_SEVERITY="POTENTIAL"
+RULE_APPENDED_DATA_CATEGORY="HIDDEN_DATA"
+RULE_APPENDED_DATA_TITLE="Appended data detected in image"
+RULE_APPENDED_DATA_ASSESSMENT="Data found beyond the expected image terminator."
+RULE_APPENDED_DATA_CONFIDENCE="HIGH"
+
+RULE_LSB_STEGANOGRAPHY() {
+  local zsteg_output="$1"
+  printf '%s' "$zsteg_output" | grep -Eqi 'bit|lsb|channel'
+}
+RULE_LSB_STEGANOGRAPHY_SEVERITY="POTENTIAL"
+RULE_LSB_STEGANOGRAPHY_CATEGORY="HIDDEN_DATA"
+RULE_LSB_STEGANOGRAPHY_TITLE="Potential LSB steganography"
+RULE_LSB_STEGANOGRAPHY_ASSESSMENT="zsteg detected potential hidden data in least significant bits."
+RULE_LSB_STEGANOGRAPHY_CONFIDENCE="MEDIUM"
+
+RULE_EMBEDDED_ARCHIVE() {
+  local binwalk_output="$1"
+  printf '%s' "$binwalk_output" | grep -Eqi 'zip|gzip|7z|tar|rar'
+}
+RULE_EMBEDDED_ARCHIVE_SEVERITY="POTENTIAL"
+RULE_EMBEDDED_ARCHIVE_CATEGORY="HIDDEN_DATA"
+RULE_EMBEDDED_ARCHIVE_TITLE="Embedded archive detected"
+RULE_EMBEDDED_ARCHIVE_ASSESSMENT="Binary analysis found embedded archive structure."
+RULE_EMBEDDED_ARCHIVE_CONFIDENCE="MEDIUM"

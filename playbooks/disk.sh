@@ -1,0 +1,348 @@
+#!/usr/bin/env bash
+# MetaPEAS — Disk Image Playbook
+# Partition analysis, filesystem detection, deleted data recovery, unallocated space analysis.
+
+source "$ROOT/playbooks/_common.sh"
+
+playbook_disk() {
+  local f="$1"
+  local work="$TMPROOT/disk-$RANDOM"
+  mkdir -p "$work"
+
+  playbook_header "DISK / FILESYSTEM"
+
+  # ─── Step 1: Image Format & Metadata ──────────────────────────────────
+  _disk_check_format "$f" "$work"
+
+  # ─── Step 2: Partition Analysis ───────────────────────────────────────
+  _disk_check_partitions "$f" "$work"
+
+  # ─── Step 3: Per-Partition Filesystem Analysis ────────────────────────
+  _disk_check_filesystems "$f" "$work"
+
+  # ─── Step 4: Deleted Data ─────────────────────────────────────────────
+  _disk_check_deleted "$f" "$work"
+
+  # ─── Step 5: Unallocated Space ────────────────────────────────────────
+  _disk_check_unallocated "$f" "$work"
+
+  # ─── Step 6: Dispatch to Filesystem-Specific Playbooks ────────────────
+  _disk_dispatch_filesystem "$f" "$work"
+}
+
+# ─── Format Check ───────────────────────────────────────────────────────────
+_disk_check_format() {
+  local f="$1" work="$2"
+
+  report_check_header "Image format analysis"
+
+  # Detect format
+  local magic
+  magic=$(file_magic "$f")
+  local desc
+  desc=$(identify_file "$f")
+  local fmt="RAW"
+  case "$magic" in
+    E01*)  fmt="E01 (Expert Witness Format)" ;;
+    AFF*)  fmt="AFF (Advanced Forensic Format)" ;;
+    VHD*)  fmt="VHD (Virtual Hard Disk)" ;;
+    VHDX*) fmt="VHDX (Virtual Hard Disk Extended)" ;;
+    QCOW*) fmt="QCOW2" ;;
+    ZIP*)  fmt="ZIP (compressed image)" ;;
+  esac
+
+  log_value "Format" "$fmt"
+  log_value "Magic"  "$magic"
+  log_dim  "File: $desc"
+
+  # Image integrity check
+  local img_hash
+  img_hash=$(sha256 "$f")
+  log_value "SHA256" "${img_hash:0:32}"
+
+  correlate_event_record "$(date -u '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" \
+    "filesystem" "ANALYZE" "Disk image format: $fmt" ""
+}
+
+# ─── Partition Analysis ─────────────────────────────────────────────────────
+_disk_check_partitions() {
+  local f="$1" work="$2"
+  local partition_info="$work/partitions.tsv"
+  : > "$partition_info"
+
+  report_check_header "Partition analysis"
+
+  # GPT check via sgdisk
+  if playbook_require sgdisk "GPT partition analysis"; then
+    local sgdisk_out
+    sgdisk_out=$(sgdisk -p "$f" 2>/dev/null)
+
+    if printf '%s' "$sgdisk_out" | grep -q 'GPT'; then
+      log_value "Scheme" "GPT"
+
+      # Parse partitions
+      parse_sgdisk_partitions "$sgdisk_out" > "$partition_info"
+
+      # Verify GPT integrity
+      local verify
+      verify=$(sgdisk -v "$f" 2>&1)
+      local primary_valid=1 backup_valid=1
+
+      if printf '%s' "$verify" | grep -Eqi 'problem|mismatch|corrupt|invalid|error|backup'; then
+        if printf '%s' "$verify" | grep -qi 'backup'; then
+          backup_valid=0
+        else
+          primary_valid=0
+        fi
+      fi
+
+      if (( ! primary_valid )) || (( ! backup_valid )); then
+        finding_detailed \
+          "$CATEGORY_ANTI_FORENSICS" \
+          "POTENTIAL" \
+          "GPT structure anomaly" \
+          "$f" \
+          "GPT validation reported an inconsistency. Primary and backup headers may not match, indicating possible corruption or tampering." \
+          "MEDIUM" \
+          --evidence "GPT validation output: $(printf '%s' "$verify" | head -5)" \
+          --recommend "Compare primary and backup GPT headers manually" \
+          --recommend "Inspect partition boundaries and unallocated space" \
+          --recommend "Validate against acquisition records"
+      else
+        log_result_positive "GPT integrity" "valid (primary + backup)"
+      fi
+
+      # Check for overlapping partitions
+      _disk_check_overlapping "$partition_info" "$f"
+    fi
+
+  elif playbook_require fdisk "Partition enumeration"; then
+    local fdisk_out
+    fdisk_out=$(fdisk -l "$f" 2>/dev/null)
+    if printf '%s' "$fdisk_out" | grep -q 'GPT\|DOS\|MBR'; then
+      local scheme="unknown"
+      printf '%s' "$fdisk_out" | grep -q 'GPT' && scheme="GPT"
+      printf '%s' "$fdisk_out" | grep -q 'DOS\|MBR' && scheme="MBR"
+      log_value "Scheme" "$scheme"
+      parse_fdisk_output "$fdisk_out" > "$partition_info"
+    fi
+  fi
+
+  # Also try mmls (TSK)
+  if playbook_require mmls "TSK partition enumeration"; then
+    local mmls_out
+    mmls_out=$(playbook_run "mmls" mmls "$f" 2>/dev/null)
+    playbook_output "TSK partition table" "$mmls_out" 30
+  fi
+
+  local part_count
+  part_count=$(wc -l < "$partition_info" 2>/dev/null || echo "0")
+  log_value "Partitions found" "$part_count"
+}
+
+_disk_check_overlapping() {
+  local part_file="$1" target="$2"
+  [[ -s "$part_file" ]] || return
+
+  # Simple overlap detection: check if any partition start falls within another
+  while IFS=$'\t' read -r _ start1 end1 _ _; do
+    while IFS=$'\t' read -r _ start2 end2 _ _; do
+      [[ "$start1" == "$start2" ]] && continue
+      if (( start2 > start1 && start2 < end1 )); then
+        finding_detailed \
+          "$CATEGORY_ANTI_FORENSICS" \
+          "HIGH" \
+          "Overlapping partitions detected" \
+          "$target" \
+          "Two partitions overlap in the partition table. This is unusual and may indicate partition table manipulation or intentional obfuscation." \
+          "HIGH" \
+          --evidence "Partition at sector $start1 overlaps with partition at sector $start2" \
+          --recommend "Examine both partition contents" \
+          --recommend "Check for hidden data in overlapping regions" \
+          --recommend "Verify against original acquisition"
+        return
+      fi
+    done < "$part_file"
+  done < "$part_file"
+}
+
+# ─── Filesystem Detection ──────────────────────────────────────────────────
+_disk_check_filesystems() {
+  local f="$1" work="$2"
+
+  report_check_header "Filesystem detection"
+
+  if playbook_require fsstat "Filesystem metadata"; then
+    local fs_out
+    fs_out=$(playbook_run "fsstat" fsstat "$f" 2>/dev/null)
+    playbook_output "Filesystem info" "$fs_out" 30
+
+    # Detect filesystem type from output
+    local fs_type=""
+    if printf '%s' "$fs_out" | grep -qi 'NTFS'; then
+      fs_type="NTFS"
+    elif printf '%s' "$fs_out" | grep -qi 'FAT32\|FAT16\|FAT12'; then
+      fs_type="FAT"
+    elif printf '%s' "$fs_out" | grep -qi 'EXT4\|EXT3\|EXT2'; then
+      fs_type="EXT"
+    elif printf '%s' "$fs_out" | grep -qi 'exFAT'; then
+      fs_type="exFAT"
+    fi
+
+    [[ -n "$fs_type" ]] && log_value "Filesystem" "$fs_type"
+  fi
+}
+
+# ─── Deleted Data ──────────────────────────────────────────────────────────
+_disk_check_deleted() {
+  local f="$1" work="$2"
+
+  report_check_header "Deleted file analysis"
+
+  if playbook_require fls "Deleted file enumeration"; then
+    local deleted
+    deleted=$(playbook_run "fls-deleted" fls -r -d "$f" 2>/dev/null)
+    local deleted_count
+    deleted_count=$(printf '%s\n' "$deleted" | grep -c '[0-9]' || echo "0")
+
+    if (( deleted_count > 0 )); then
+      log_value "Deleted entries" "$deleted_count"
+
+      # Check for deleted executables
+      local deleted_exes
+      deleted_exes=$(printf '%s\n' "$deleted" | grep -Ei '\.(exe|dll|scr|com|msi|ps1|bat|cmd|vbs)$' | head -n 20)
+      if [[ -n "$deleted_exes" ]]; then
+        finding_detailed \
+          "$CATEGORY_FILE_SYSTEM" \
+          "INTERESTING" \
+          "Deleted executables found" \
+          "$f" \
+          "Deleted executable files detected in the filesystem. These may preserve evidence of attacker activity or user actions." \
+          "MEDIUM" \
+          --evidence "Deleted executables found:" \
+          --evidence "$deleted_exes" \
+          --recommend "Recover deleted executables with tsk_recover" \
+          --recommend "Analyze recovered files (PE structure, strings, imports)" \
+          --recommend "Check execution artifacts (Prefetch, Amcache) for recovered files"
+      fi
+
+      # Check for deleted archives
+      local deleted_archives
+      deleted_archives=$(printf '%s\n' "$deleted" | grep -Ei '\.(zip|7z|rar|tar|gz)$' | head -n 10)
+      if [[ -n "$deleted_archives" ]]; then
+        finding_detailed \
+          "$CATEGORY_FILE_SYSTEM" \
+          "INTERESTING" \
+          "Deleted archives found" \
+          "$f" \
+          "Deleted archive files detected. Archives may contain exfiltrated data or attacker tools." \
+          "MEDIUM" \
+          --evidence "Deleted archives:" \
+          --evidence "$deleted_archives" \
+          --recommend "Recover deleted archives" \
+          --recommend "Analyze archive contents"
+      fi
+
+      # General deleted files finding if many entries
+      if (( deleted_count > 10 )); then
+        finding_detailed \
+          "$CATEGORY_FILE_SYSTEM" \
+          "INTERESTING" \
+          "Multiple deleted filesystem entries detected" \
+          "$f" \
+          "$deleted_count deleted entries found. This may indicate file cleanup activity or normal user behavior." \
+          "LOW" \
+          --evidence "Total deleted entries: $deleted_count" \
+          --recommend "Review deleted entry types and timestamps" \
+          --recommend "Correlate deletion timestamps with other activity" \
+          --recommend "Prioritize high-value files for recovery"
+      fi
+
+      # Record for timeline
+      correlate_event_record "$(date -u '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" \
+        "filesystem" "DISCOVERED" "$deleted_count deleted entries" ""
+    else
+      check_result_none "Deleted entries"
+    fi
+  fi
+}
+
+# ─── Unallocated Space ─────────────────────────────────────────────────────
+_disk_check_unallocated() {
+  local f="$1" work="$2"
+
+  [[ "$MODE" == "quick" ]] && return
+
+  report_check_header "Unallocated space analysis"
+
+  if cmd_exists tsk_recover; then
+    local unalloc_dir="$work/unallocated"
+    mkdir -p "$unalloc_dir"
+    local recovered
+    recovered=$(playbook_run "tsk_recover" tsk_recover -e "$f" "$unalloc_dir" 2>/dev/null)
+    local recovered_count
+    recovered_count=$(find "$unalloc_dir" -type f 2>/dev/null | wc -l)
+
+    if (( recovered_count > 0 )); then
+      log_value "Files recovered from unallocated" "$recovered_count"
+      finding_detailed \
+        "$CATEGORY_FILE_SYSTEM" \
+        "INTERESTING" \
+        "Data recovered from unallocated space" \
+        "$f" \
+        "$recovered_count file(s) recovered from unallocated space using file carving. These may contain relevant evidence." \
+        "MEDIUM" \
+        --evidence "Recovered $recovered_count files from unallocated space" \
+        --recommend "Analyze recovered files by type" \
+        --recommend "Check for executables, archives, and documents" \
+        --recommend "Examine file contents for relevant data"
+
+      # Recursively analyze recovered files
+      while IFS= read -r -d '' rf; do
+        analyze_one "$rf"
+      done < <(find "$unalloc_dir" -type f -print0 2>/dev/null)
+    else
+      check_result_none "Recoverable files in unallocated space"
+    fi
+  fi
+}
+
+# ─── Filesystem Dispatch ───────────────────────────────────────────────────
+_disk_dispatch_filesystem() {
+  local f="$1" work="$2"
+
+  # Detect NTFS and dispatch to NTFS playbook
+  if cmd_exists fsstat; then
+    local fs_out
+    fs_out=$(fsstat "$f" 2>/dev/null | head -20)
+
+    if printf '%s' "$fs_out" | grep -qi 'NTFS'; then
+      log "    %sDispatching to NTFS analysis...%s" "$C" "$RESET"
+      if [[ -f "$ROOT/playbooks/ntfs.sh" ]]; then
+        source "$ROOT/playbooks/ntfs.sh"
+        playbook_ntfs "$f" "$work"
+      fi
+    elif printf '%s' "$fs_out" | grep -qi 'FAT'; then
+      log "    %sDispatching to FAT analysis...%s" "$C" "$RESET"
+      _disk_fat_analysis "$f" "$work"
+    fi
+  fi
+}
+
+_disk_fat_analysis() {
+  local f="$1" work="$2"
+
+  report_check_header "FAT Filesystem Analysis"
+
+  if cmd_exists fls; then
+    local files
+    files=$(fls -r "$f" 2>/dev/null | head -n 100)
+    playbook_output "File listing" "$files" 30
+  fi
+
+  if cmd_exists fsstat; then
+    local stats
+    stats=$(fsstat "$f" 2>/dev/null | head -n 40)
+    playbook_output "FAT statistics" "$stats" 20
+  fi
+}

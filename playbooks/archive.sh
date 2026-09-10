@@ -1,0 +1,539 @@
+#!/usr/bin/env bash
+# MetaPEAS — Archive Forensics Playbook
+# Integrity, content analysis, suspicious entry detection, path traversal,
+# timestamp anomalies, encryption detection, and recursive extraction.
+
+source "$ROOT/playbooks/_common.sh"
+source "$ROOT/lib/recurse.sh"
+
+_archive_check_integrity() {
+  local f="$1"
+  report_check_header "Archive integrity check"
+
+  local format=""
+  case "${f,,}" in
+    *.zip|*.jar|*.apk) format="zip" ;;
+    *.7z)               format="7z" ;;
+    *.rar)              format="rar" ;;
+    *.tar|*.tgz|*.tar.gz|*.tar.bz2|*.tar.xz) format="tar" ;;
+    *.gz)               format="gzip" ;;
+  esac
+
+  case "$format" in
+    zip)
+      if cmd_exists unzip; then
+        local output exit_code
+        output=$(playbook_run "unzip -t" unzip -t "$f" 2>&1)
+        exit_code=$?
+        if (( exit_code != 0 )); then
+          finding_detailed "INTERESTING" "$CATEGORY_CORRUPTION" \
+            "Archive integrity test failed" \
+            "$f" \
+            "The archive failed integrity verification (unzip -t). This may indicate corruption, incomplete transfer, or deliberate tampering." \
+            "MEDIUM" \
+            --evidence "unzip -t returned exit code $exit_code" \
+            --evidence "$(printf '%s' "$output" | tail -n 5)" \
+            --recommend "Attempt extraction with error tolerance" \
+            --recommend "Verify the file size against expected value" \
+            --recommend "Check acquisition provenance if available"
+        else
+          check_result_none "Integrity errors"
+        fi
+        playbook_output "unzip -t" "$output" 20
+      else
+        warn "unzip not available — cannot test ZIP integrity"
+      fi
+      ;;
+    7z)
+      if cmd_exists 7z; then
+        local output exit_code
+        output=$(playbook_run "7z t" 7z t "$f" 2>&1)
+        exit_code=$?
+        if (( exit_code != 0 )); then
+          finding_detailed "INTERESTING" "$CATEGORY_CORRUPTION" \
+            "Archive integrity test failed" \
+            "$f" \
+            "The archive failed integrity verification (7z t). This may indicate corruption, archive bomb, or deliberate tampering." \
+            "MEDIUM" \
+            --evidence "7z t returned exit code $exit_code" \
+            --evidence "$(printf '%s' "$output" | tail -n 5)" \
+            --recommend "Attempt extraction with error tolerance" \
+            --recommend "Check archive size against expected value" \
+            --recommend "Verify acquisition provenance"
+        else
+          check_result_none "Integrity errors"
+        fi
+        playbook_output "7z t" "$output" 20
+      else
+        warn "7z not available — cannot test 7z integrity"
+      fi
+      ;;
+    rar)
+      if cmd_exists unrar; then
+        local output exit_code
+        output=$(playbook_run "unrar t" unrar t "$f" 2>&1)
+        exit_code=$?
+        if (( exit_code != 0 )); then
+          finding_detailed "INTERESTING" "$CATEGORY_CORRUPTION" \
+            "Archive integrity test failed" \
+            "$f" \
+            "The archive failed integrity verification (unrar t). This may indicate corruption or deliberate tampering." \
+            "MEDIUM" \
+            --evidence "unrar t returned exit code $exit_code" \
+            --evidence "$(printf '%s' "$output" | tail -n 5)" \
+            --recommend "Attempt extraction with error tolerance" \
+            --recommend "Verify acquisition provenance"
+        else
+          check_result_none "Integrity errors"
+        fi
+        playbook_output "unrar t" "$output" 20
+      else
+        warn "unrar not available — cannot test RAR integrity"
+      fi
+      ;;
+    tar|gzip)
+      check_result_none "Integrity test"
+      log_dim "  No programmatic integrity test available for $format archives"
+      ;;
+  esac
+}
+
+_archive_check_contents() {
+  local f="$1"
+  report_check_header "Archive contents analysis"
+
+  case "${f,,}" in
+    *.zip|*.jar|*.apk)
+      if cmd_exists unzip; then
+        local listing exit_code
+        listing=$(playbook_run "unzip -l" unzip -l "$f" 2>&1)
+        exit_code=$?
+
+        if (( exit_code == 0 )); then
+          local total_files total_uncompressed
+          total_files=$(printf '%s\n' "$listing" | grep -cE '^\s+[0-9]' || echo 0)
+          total_uncompressed=$(printf '%s\n' "$listing" | tail -1 | awk '{print $1}')
+          local archive_size
+          archive_size=$(size_bytes "$f")
+
+          log_value "Total entries:" "$total_files"
+          log_value "Uncompressed size:" "$(numfmt --to=iec "$total_uncompressed" 2>/dev/null || echo "$total_uncompressed bytes")"
+          log_value "Compressed size:" "$(size_h "$f")"
+
+          if (( archive_size > 0 && total_uncompressed > 0 )); then
+            local ratio=$(( total_uncompressed / archive_size ))
+            log_value "Compression ratio:" "${ratio}:1"
+            if (( ratio > 100 )); then
+              finding_detailed "HIGH" "$CATEGORY_IMPACT" \
+                "Extreme compression ratio — possible zip bomb" \
+                "$f" \
+                "The archive has a compression ratio exceeding 100:1. This is a strong indicator of a zip bomb designed to exhaust resources on extraction." \
+                "HIGH" \
+                --evidence "Compression ratio: ${ratio}:1 (uncompressed: $total_uncompressed bytes, compressed: $archive_size bytes)" \
+                --evidence "Threshold for zip bomb suspicion: 100:1" \
+                --recommend "Do NOT extract without isolation and resource limits" \
+                --recommend "Use a sandboxed environment for analysis" \
+                --recommend "Manually inspect archive structure"
+            elif (( ratio > 50 )); then
+              finding_detailed "INTERESTING" "$CATEGORY_IMPACT" \
+                "High compression ratio" \
+                "$f" \
+                "The archive has a high compression ratio that may warrant inspection for potential decompression bombs." \
+                "LOW" \
+                --evidence "Compression ratio: ${ratio}:1" \
+                --recommend "Monitor resource usage during extraction" \
+                --recommend "Set extraction size limits"
+            fi
+          fi
+
+          playbook_output "unzip -l" "$listing" 60
+        fi
+      fi
+      ;;
+    *.7z)
+      if cmd_exists 7z; then
+        local listing exit_code
+        listing=$(playbook_run "7z l" 7z l "$f" 2>&1)
+        exit_code=$?
+
+        if (( exit_code == 0 )); then
+          local summary_line
+          summary_line=$(printf '%s\n' "$listing" | grep -E '^\s+[0-9]+\s+files?' | tail -1)
+          local total_files
+          total_files=$(printf '%s' "$summary_line" | awk '{print $1}')
+          local total_uncompressed
+          total_uncompressed=$(printf '%s\n' "$listing" | grep -oP '^\s+\d+\s+\d+\s+\K\d+' | tail -1)
+          local total_compressed
+          total_compressed=$(printf '%s\n' "$listing" | grep -oP '^\s+\d+\s+\K\d+' | tail -1)
+          local archive_size
+          archive_size=$(size_bytes "$f")
+
+          log_value "Total files:" "${total_files:-0}"
+          [[ -n "$total_uncompressed" ]] && log_value "Uncompressed size:" "$(numfmt --to=iec "$total_uncompressed" 2>/dev/null || echo "$total_uncompressed bytes")"
+          [[ -n "$total_compressed" ]] && log_value "Compressed size (in archive):" "$(numfmt --to=iec "$total_compressed" 2>/dev/null || echo "$total_compressed bytes")"
+          log_value "Archive file size:" "$(size_h "$f")"
+
+          if [[ -n "$total_uncompressed" ]] && (( archive_size > 0 && total_uncompressed > 0 )); then
+            local ratio=$(( total_uncompressed / archive_size ))
+            log_value "Compression ratio:" "${ratio}:1"
+            if (( ratio > 100 )); then
+              finding_detailed "HIGH" "$CATEGORY_IMPACT" \
+                "Extreme compression ratio — possible zip bomb" \
+                "$f" \
+                "The archive has a compression ratio exceeding 100:1, consistent with a zip bomb." \
+                "HIGH" \
+                --evidence "Compression ratio: ${ratio}:1" \
+                --recommend "Do NOT extract without isolation" \
+                --recommend "Manually inspect archive structure"
+            fi
+          fi
+
+          playbook_output "7z l" "$listing" 60
+        fi
+      fi
+      ;;
+  esac
+}
+
+_archive_check_suspicious() {
+  local f="$1"
+  report_check_header "Suspicious entry detection"
+
+  local entries=""
+  case "${f,,}" in
+    *.zip|*.jar|*.apk)
+      if cmd_exists unzip; then
+        entries=$(playbook_run "unzip -Z1" unzip -Z1 "$f" 2>/dev/null)
+      fi
+      ;;
+    *.7z)
+      if cmd_exists 7z; then
+        entries=$(playbook_run "7z l" 7z l "$f" 2>/dev/null | awk 'NR>13 && NF>4 {for(i=6;i<=NF;i++) printf "%s ", $i; print ""}')
+      fi
+      ;;
+  esac
+
+  [[ -z "$entries" ]] && { check_result_none "Suspicious entries"; return; }
+
+  local exe_matches=""
+  local script_matches=""
+  local nested_archive_matches=""
+  local lnk_url_matches=""
+
+  exe_matches=$(printf '%s\n' "$entries" | grep -Ei '\.(exe|dll|scr|com|msi|cpl|pif|vbs|wsf|wsh|psm1|psd1)$' | head -n 30)
+  script_matches=$(printf '%s\n' "$entries" | grep -Ei '\.(ps1|bat|cmd|vbs|vbe|js|jse|hta|wsf|wsh|sh|bash|py|rb|pl|php|cgi)$' | head -n 30)
+  nested_archive_matches=$(printf '%s\n' "$entries" | grep -Ei '\.(zip|7z|rar|tar|gz|bz2|xz|cab|iso)$' | head -n 30)
+  lnk_url_matches=$(printf '%s\n' "$entries" | grep -Ei '\.(lnk|url|shortcut|appref-ms)$' | head -n 20)
+
+  local total_suspicious=0
+  local suspicious_detail=""
+
+  if [[ -n "$exe_matches" ]]; then
+    local count
+    count=$(printf '%s\n' "$exe_matches" | wc -l)
+    total_suspicious=$((total_suspicious + count))
+    suspicious_detail="${suspicious_detail}Executables ($count):$(printf '\n%s' "$exe_matches")"
+    finding_detailed "POTENTIAL" "$CATEGORY_INITIAL_ACCESS" \
+      "Executable files found in archive" \
+      "$f" \
+      "Archive contains $count executable file(s) that could be used for initial access or code execution." \
+      "HIGH" \
+      --evidence "$exe_matches" \
+      --recommend "Analyze executables in an isolated sandbox" \
+      --recommend "Check file hashes against threat intelligence" \
+      --recommend "Verify origin and legitimacy of executables"
+  fi
+
+  if [[ -n "$script_matches" ]]; then
+    local count
+    count=$(printf '%s\n' "$script_matches" | wc -l)
+    total_suspicious=$((total_suspicious + count))
+    suspicious_detail="${suspicious_detail}${suspicious_detail:+$'\n'}Scripts ($count):$(printf '\n%s' "$script_matches")"
+    finding_detailed "POTENTIAL" "$CATEGORY_EXECUTION" \
+      "Script files found in archive" \
+      "$f" \
+      "Archive contains $count script file(s). Scripts are commonly used for execution, persistence, and obfuscation." \
+      "HIGH" \
+      --evidence "$script_matches" \
+      --recommend "Review script contents for malicious logic" \
+      --recommend "Check for obfuscation techniques" \
+      --recommend "Correlate with other indicators"
+  fi
+
+  if [[ -n "$nested_archive_matches" ]]; then
+    local count
+    count=$(printf '%s\n' "$nested_archive_matches" | wc -l)
+    total_suspicious=$((total_suspicious + count))
+    suspicious_detail="${suspicious_detail}${suspicious_detail:+$'\n'}Nested archives ($count):$(printf '\n%s' "$nested_archive_matches")"
+    finding_detailed "INTERESTING" "$CATEGORY_HIDDEN_DATA" \
+      "Nested archives detected" \
+      "$f" \
+      "Archive contains $count nested archive(s). This may indicate data hiding, nested payloads, or zip bomb structures." \
+      "MEDIUM" \
+      --evidence "$nested_archive_matches" \
+      --recommend "Extract and recursively analyze nested archives" \
+      --recommend "Check nested archive compression ratios for zip bomb indicators"
+  fi
+
+  if [[ -n "$lnk_url_matches" ]]; then
+    local count
+    count=$(printf '%s\n' "$lnk_url_matches" | wc -l)
+    total_suspicious=$((total_suspicious + count))
+    suspicious_detail="${suspicious_detail}${suspicious_detail:+$'\n'}LNK/URL files ($count):$(printf '\s' "$lnk_url_matches")"
+    finding_detailed "POTENTIAL" "$CATEGORY_INITIAL_ACCESS" \
+      "LNK/URL shortcut files in archive" \
+      "$f" \
+      "Archive contains $count LNK/URL shortcut file(s). These can be used for phishing, redirection, or payload delivery." \
+      "HIGH" \
+      --evidence "$lnk_url_matches" \
+      --recommend "Inspect shortcut targets for malicious URLs or paths" \
+      --recommend "Check for obfuscated target paths" \
+      --recommend "Analyze any referenced network locations"
+  fi
+
+  if (( total_suspicious == 0 )); then
+    check_result_none "Suspicious entries"
+  else
+    log_value "Total suspicious entries:" "$total_suspicious"
+  fi
+}
+
+_archive_check_paths() {
+  local f="$1"
+  report_check_header "Path anomaly analysis"
+
+  local entries=""
+  case "${f,,}" in
+    *.zip|*.jar|*.apk)
+      if cmd_exists unzip; then
+        entries=$(unzip -Z1 "$f" 2>/dev/null)
+      fi
+      ;;
+    *.7z)
+      if cmd_exists 7z; then
+        entries=$(7z l -slt "$f" 2>/dev/null | grep '^Path = ' | sed 's/^Path = //')
+      fi
+      ;;
+    *.rar)
+      if cmd_exists unrar; then
+        entries=$(unrar l "$f" 2>/dev/null | awk 'NR>4 && NF>2 {print $NF}')
+      fi
+      ;;
+  esac
+
+  [[ -z "$entries" ]] && { check_result_none "Path anomalies"; return; }
+
+  local traversal_entries=""
+  local absolute_entries=""
+  local double_ext_entries=""
+  local empty_name_entries=""
+
+  traversal_entries=$(printf '%s\n' "$entries" | grep -E '(\.\.\/|\.\.\\|^\.\.|/\.+/)' | head -n 20)
+  absolute_entries=$(printf '%s\n' "$entries" | grep -E '^(/[a-zA-Z]|\.\.:[/\\])' | head -n 20)
+  double_ext_entries=$(printf '%s\n' "$entries" | grep -Ei '\.(pdf|doc|docx|xls|xlsx|ppt|pptx|txt|jpg|png|gif|csv|rtf)\.(exe|dll|scr|bat|cmd|ps1|vbs|js|hta|com|msi)$' | head -n 20)
+  empty_name_entries=$(printf '%s\n' "$entries" | grep -E '(^[/\\]?[[:space:]]*\.[[:space:]]*$|^[/\\]?[[:space:]]+$|^$)' | head -n 10)
+
+  if [[ -n "$traversal_entries" ]]; then
+    finding_detailed "POTENTIAL" "$CATEGORY_ANTI_FORENSICS" \
+      "Path traversal sequences in archive" \
+      "$f" \
+      "Archive entries contain path traversal sequences (../ or ..\\). This indicates a malicious archive designed to write files outside the intended extraction directory." \
+      "HIGH" \
+      --evidence "$traversal_entries" \
+      --recommend "Extract to an isolated, sandboxed directory" \
+      --recommend "Verify no files were written outside the extraction path" \
+      --recommend "Analyze traversal target paths for system file overwrite attempts"
+  fi
+
+  if [[ -n "$absolute_entries" ]]; then
+    finding_detailed "POTENTIAL" "$CATEGORY_ANTI_FORENSICS" \
+      "Absolute paths in archive entries" \
+      "$f" \
+      "Archive contains entries with absolute paths. This may indicate an attempt to write to system-protected locations." \
+      "MEDIUM" \
+      --evidence "$absolute_entries" \
+      --recommend "Extract to an isolated directory" \
+      --recommend "Verify target paths are within expected bounds"
+  fi
+
+  if [[ -n "$double_ext_entries" ]]; then
+    finding_detailed "POTENTIAL" "$CATEGORY_INITIAL_ACCESS" \
+      "Double extension filenames in archive" \
+      "$f" \
+      "Archive contains entries with double extensions (e.g., document.pdf.exe). This is a common social engineering technique to disguise executable files." \
+      "HIGH" \
+      --evidence "$double_ext_entries" \
+      --recommend "Inspect files with double extensions carefully" \
+      --recommend "Check the actual file type regardless of the extension" \
+      --recommend "Verify these files were not opened by a user"
+  fi
+
+  if [[ -n "$empty_name_entries" ]]; then
+    finding_detailed "INTERESTING" "$CATEGORY_CORRUPTION" \
+      "Empty or malformed filenames in archive" \
+      "$f" \
+      "Archive contains entries with empty or whitespace-only filenames, which may indicate corruption or an attempt to exploit extraction logic." \
+      "LOW" \
+      --evidence "$empty_name_entries" \
+      --recommend "Manually inspect archive structure" \
+      --recommend "Check for extraction tool vulnerabilities"
+  fi
+
+  local anomaly_count=0
+  [[ -n "$traversal_entries" ]] && anomaly_count=$((anomaly_count + 1))
+  [[ -n "$absolute_entries" ]] && anomaly_count=$((anomaly_count + 1))
+  [[ -n "$double_ext_entries" ]] && anomaly_count=$((anomaly_count + 1))
+  [[ -n "$empty_name_entries" ]] && anomaly_count=$((anomaly_count + 1))
+
+  if (( anomaly_count == 0 )); then
+    check_result_none "Path anomalies"
+  else
+    log_value "Path anomalies found:" "$anomaly_count"
+  fi
+}
+
+_archive_check_timestamps() {
+  local f="$1"
+  report_check_header "Timestamp analysis"
+
+  local listing=""
+  case "${f,,}" in
+    *.zip|*.jar|*.apk)
+      if cmd_exists unzip; then
+        listing=$(unzip -l "$f" 2>/dev/null)
+      fi
+      ;;
+    *.7z)
+      if cmd_exists 7z; then
+        listing=$(7z l "$f" 2>/dev/null)
+      fi
+      ;;
+  esac
+
+  [[ -z "$listing" ]] && { check_result_none "Timestamp anomalies"; return; }
+
+  local far_future=""
+  local far_past=""
+  local zeroed=""
+
+  far_future=$(printf '%s\n' "$listing" | grep -E '(203[8-9]|20[4-9][0-9]|2[1-9][0-9]{2})-' | head -n 10)
+  far_past=$(printf '%s\n' "$listing" | grep -E '(19[0-7][0-9]|1[0-7][0-9]{2})-' | grep -vE '^(19[89][0-9]|197[0-9])-' | head -n 10)
+  zeroed=$(printf '%s\n' "$listing" | grep -E '(1980-01-01|1999-12-31|2000-01-01|0000-00-00|0000-01-01)' | head -n 10)
+
+  local ts_anomaly=0
+
+  if [[ -n "$far_future" ]]; then
+    finding_detailed "INTERESTING" "$CATEGORY_ANTI_FORENSICS" \
+      "Archive entries with far-future timestamps" \
+      "$f" \
+      "Some archive entries have timestamps set far into the future (2038+). This may indicate timestamp manipulation or archive creation tool anomalies." \
+      "LOW" \
+      --evidence "$far_future" \
+      --recommend "Compare timestamps against known-good values" \
+      --recommend "Check for timestamp manipulation indicators"
+    ts_anomaly=1
+  fi
+
+  if [[ -n "$far_past" ]]; then
+    finding_detailed "INTERESTING" "$CATEGORY_ANTI_FORENSICS" \
+      "Archive entries with very old timestamps" \
+      "$f" \
+      "Some archive entries have timestamps set before 1980. This is anomalous for ZIP archives which support dates from 1980-01-01." \
+      "LOW" \
+      --evidence "$far_past" \
+      --recommend "Investigate if these timestamps are genuine or manipulated"
+    ts_anomaly=1
+  fi
+
+  if [[ -n "$zeroed" ]]; then
+    finding_detailed "INTERESTING" "$CATEGORY_ANTI_FORENSICS" \
+      "Archive entries with zeroed/default timestamps" \
+      "$f" \
+      "Some archive entries have zeroed or default timestamps (e.g., 1980-01-01). This may indicate timestamp stripping or automated archive creation." \
+      "LOW" \
+      --evidence "$zeroed" \
+      --recommend "Check if these entries are expected (e.g., system-generated)"
+    ts_anomaly=1
+  fi
+
+  if (( ts_anomaly == 0 )); then
+    check_result_none "Timestamp anomalies"
+  fi
+}
+
+_archive_check_encryption() {
+  local f="$1"
+  report_check_header "Encryption detection"
+
+  local encrypted_entries=""
+
+  case "${f,,}" in
+    *.7z)
+      if cmd_exists 7z; then
+        local listing
+        listing=$(7z l "$f" 2>/dev/null)
+        if printf '%s\n' "$listing" | grep -qi 'Encrypted = +'; then
+          encrypted_entries=$(printf '%s\n' "$listing" | grep -Ei '(Encrypted|password)' | head -n 20)
+        fi
+        local header
+        header=$(printf '%s\n' "$listing" | grep -Ei 'Encrypted' | head -n 5)
+        [[ -n "$header" ]] && encrypted_entries="${encrypted_entries}${encrypted_entries:+$'\n'}${header}"
+      fi
+      ;;
+    *.zip|*.jar|*.apk)
+      if cmd_exists unzip; then
+        local listing
+        listing=$(unzip -l "$f" 2>/dev/null)
+        encrypted_entries=$(printf '%s\n' "$listing" | grep -E '^\s+[0-9]+\s+[0-9]+\s+[0-9]+.*\*\*\*' | head -n 20)
+      fi
+      ;;
+    *.rar)
+      if cmd_exists unrar; then
+        local listing
+        listing=$(unrar l "$f" 2>/dev/null)
+        encrypted_entries=$(printf '%s\n' "$listing" | grep -iE 'encrypted|password' | head -n 20)
+      fi
+      ;;
+  esac
+
+  if [[ -n "$encrypted_entries" ]]; then
+    finding_detailed "INTERESTING" "$CATEGORY_HIDDEN_DATA" \
+      "Encrypted entries detected in archive" \
+      "$f" \
+      "Archive contains encrypted entries. Encrypted content may be used to hide malicious payloads or sensitive data from forensic analysis." \
+      "MEDIUM" \
+      --evidence "$encrypted_entries" \
+      --recommend "Attempt decryption with known passwords if available" \
+      --recommend "Check if encryption is expected for the archive type" \
+      --recommend "Analyze non-encrypted contents for context clues about passwords"
+  else
+    check_result_none "Encrypted entries"
+  fi
+}
+
+playbook_archive() {
+  local f="$1"
+  local work="$TMPROOT/archive-$RANDOM"
+  mkdir -p "$work"
+
+  section "ARCHIVE FORENSICS"
+  info "Integrity, contents, suspicious entries, and recursive extraction"
+  log_value "Target:" "$f"
+  log_value "Size:" "$(size_h "$f")"
+  log_value "SHA256:" "$(sha256 "$f")"
+
+  _archive_check_integrity "$f"
+  _archive_check_contents "$f"
+  _archive_check_suspicious "$f"
+  _archive_check_paths "$f"
+  _archive_check_timestamps "$f"
+  _archive_check_encryption "$f"
+
+  if (( RECURSE )); then
+    local extract_dir="$work/extracted"
+    info "Extracting and recursing into archive contents..."
+    extract_and_recurse "$f" "$extract_dir" 0
+  else
+    log_dim "  Recursion disabled — skipping extraction"
+  fi
+}

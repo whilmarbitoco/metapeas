@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# MetaPEAS Rules — Windows Artifact Analysis
+# Condition thresholds for Windows findings
+
+RULE_SUSPICIOUS_PREFETCH() {
+  local in_downloads="$1"
+  [[ "$in_downloads" == "1" ]]
+}
+RULE_SUSPICIOUS_PREFETCH_SEVERITY="POTENTIAL"
+RULE_SUSPICIOUS_PREFETCH_CATEGORY="EXECUTION"
+RULE_SUSPICIOUS_PREFETCH_TITLE="Suspicious Prefetch artifact"
+RULE_SUSPICIOUS_PREFETCH_ASSESSMENT="Prefetch entry found for executable in user-writable directory."
+RULE_SUSPICIOUS_PREFETCH_CONFIDENCE="MEDIUM"
+
+RULE_PERSISTENCE_RUN_KEY() {
+  local has_run_key="$1"
+  [[ "$has_run_key" == "1" ]]
+}
+RULE_PERSISTENCE_RUN_KEY_SEVERITY="POTENTIAL"
+RULE_PERSISTENCE_RUN_KEY_CATEGORY="PERSISTENCE"
+RULE_PERSISTENCE_RUN_KEY_TITLE="Registry Run key persistence detected"
+RULE_PERSISTENCE_RUN_KEY_ASSESSMENT="A Run key references an executable for automatic startup."
+RULE_PERSISTENCE_RUN_KEY_CONFIDENCE="HIGH"
+
+RULE_SUSPICIOUS_SERVICE() {
+  local path="$1"
+  case "$path" in
+    *\\Temp\\*|*\\AppData\\*|*\\Downloads\\*|*\\Public\\*) return 0 ;;
+  esac
+  return 1
+}
+RULE_SUSPICIOUS_SERVICE_SEVERITY="HIGH"
+RULE_SUSPICIOUS_SERVICE_CATEGORY="PERSISTENCE"
+RULE_SUSPICIOUS_SERVICE_TITLE="Suspicious service path"
+RULE_SUSPICIOUS_SERVICE_ASSESSMENT="Windows service references executable in unusual location."
+RULE_SUSPICIOUS_SERVICE_CONFIDENCE="HIGH"

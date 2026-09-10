@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# MetaPEAS — Rules Engine
+# Loads external rule files and evaluates conditions against playbook check results.
+# Rules are bash functions that return 0 (match) or 1 (no match).
+
+# ─── Rule Storage ───────────────────────────────────────────────────────────
+declare -A RULE_SEVERITY
+declare -A RULE_CATEGORY
+declare -A RULE_TITLE
+declare -A RULE_ASSESSMENT
+declare -A RULE_CONFIDENCE
+RULE_NAMES=()
+
+# ─── Load Rules ─────────────────────────────────────────────────────────────
+load_rules() {
+  local rule_file="$1"
+  [[ -f "$rule_file" ]] || return 1
+
+  # Source the rule file (defines bash functions and metadata variables)
+  local _saved_functions
+  _saved_functions=$(declare -F | awk '{print $3}' | sort)
+
+  source "$rule_file" 2>/dev/null || return 1
+
+  # Discover new functions that match RULE_* pattern
+  local new_functions
+  new_functions=$(declare -F | awk '{print $3}' | sort)
+
+  # Find newly added RULE_ functions
+  local rule_name
+  while IFS= read -r fn; do
+    if [[ "$fn" =~ ^RULE_ ]] && [[ ! " ${_saved_functions} " =~ " ${fn} " ]]; then
+      rule_name="$fn"
+      RULE_NAMES+=("$rule_name")
+      # Load metadata from variables set by the rule file
+      local meta_prefix="${rule_name}"
+      RULE_SEVERITY["$rule_name"]="${!meta_prefix_SEVERITY:-POTENTIAL}"
+      RULE_CATEGORY["$rule_name"]="${!meta_prefix_CATEGORY:-UNSPECIFIED}"
+      RULE_TITLE["$rule_name"]="${!meta_prefix_TITLE:-Rule match}"
+      RULE_ASSESSMENT["$rule_name"]="${!meta_prefix_ASSESSMENT:-Condition matched by rule}"
+      RULE_CONFIDENCE["$rule_name"]="${!meta_prefix_CONFIDENCE:-MEDIUM}"
+    fi
+  done <<< "$new_functions"
+}
+
+# ─── Evaluate a Rule ────────────────────────────────────────────────────────
+rule_evaluate() {
+  local rule_name="$1"
+  shift
+
+  if declare -F "$rule_name" >/dev/null 2>&1; then
+    "$rule_name" "$@"
+    return $?
+  fi
+  return 1
+}
+
+# ─── Evaluate All Loaded Rules ──────────────────────────────────────────────
+rule_evaluate_all() {
+  local context_file="$1"
+  [[ -f "$context_file" ]] || return
+
+  for rule_name in "${RULE_NAMES[@]}"; do
+    if rule_evaluate "$rule_name" "$context_file"; then
+      local sev="${RULE_SEVERITY[$rule_name]}"
+      local cat="${RULE_CATEGORY[$rule_name]}"
+      local title="${RULE_TITLE[$rule_name]}"
+      local assessment="${RULE_ASSESSMENT[$rule_name]}"
+      local confidence="${RULE_CONFIDENCE[$rule_name]}"
+
+      finding_detailed "$sev" "$cat" "$title" "$context_file" "$assessment" "$confidence" \
+        --evidence "Matched rule: $rule_name" \
+        --recommend "Investigate based on rule: $rule_name"
+    fi
+  done
+}
+
+# ─── Condition Helpers ──────────────────────────────────────────────────────
+# These can be used in rule files for common condition checks
+
+condition_file_size_gt() {
+  local file="$1" threshold="$2"
+  local size
+  size=$(size_bytes "$file")
+  (( size > threshold ))
+}
+
+condition_entropy_gt() {
+  local file="$1" threshold="$2"
+  local entropy
+  entropy=$(entropy_calc "$file" 65536)
+  awk "BEGIN { exit ($entropy > $threshold) ? 0 : 1 }"
+}
+
+condition_string_count_gt() {
+  local file="$1" pattern="$2" threshold="$3"
+  local count
+  count=$(strings -n 8 "$file" 2>/dev/null | grep -ciE "$pattern" || echo "0")
+  (( count > threshold ))
+}
+
+condition_has_extension() {
+  local file="$1" ext="$2"
+  [[ "${file,,}" == *".$ext" ]]
+}
+
+condition_age_days_lt() {
+  local file="$1" days="$2"
+  local mtime
+  mtime=$(stat -c '%Y' "$file" 2>/dev/null || echo "0")
+  local now
+  now=$(date +%s)
+  local age=$(( (now - mtime) / 86400 ))
+  (( age < days ))
+}
+
+# ─── Initialize (deferred — called after TMPROOT is set) ───────────────────
+rules_init() {
+  : > "$TMPROOT/rules_loaded.txt" 2>/dev/null
+}

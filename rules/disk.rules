@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# MetaPEAS Rules — Disk Image Analysis
+# Condition thresholds for disk-related findings
+
+RULE_GPT_MISMATCH() {
+  local verify_output="$1"
+  printf '%s' "$verify_output" | grep -Eqi 'problem|mismatch|corrupt|invalid|error'
+}
+RULE_GPT_MISMATCH_SEVERITY="POTENTIAL"
+RULE_GPT_MISMATCH_CATEGORY="ANTI_FORENSICS"
+RULE_GPT_MISMATCH_TITLE="GPT structure anomaly"
+RULE_GPT_MISMATCH_ASSESSMENT="GPT validation reported an inconsistency."
+RULE_GPT_MISMATCH_CONFIDENCE="MEDIUM"
+
+RULE_OVERLAPPING_PARTITIONS() {
+  local part_file="$1"
+  [[ -f "$part_file" ]] || return 1
+  local lines
+  lines=$(wc -l < "$part_file")
+  (( lines > 1 ))
+}
+RULE_OVERLAPPING_PARTITIONS_SEVERITY="HIGH"
+RULE_OVERLAPPING_PARTITIONS_CATEGORY="ANTI_FORENSICS"
+RULE_OVERLAPPING_PARTITIONS_TITLE="Multiple partitions detected"
+RULE_OVERLAPPING_PARTITIONS_ASSESSMENT="Multiple partitions found. Manual verification recommended."
+RULE_OVERLAPPING_PARTITIONS_CONFIDENCE="LOW"
+
+RULE_MANY_DELETED_FILES() {
+  local count="$1"
+  (( count > 50 ))
+}
+RULE_MANY_DELETED_FILES_SEVERITY="INTERESTING"
+RULE_MANY_DELETED_FILES_CATEGORY="FILE_SYSTEM"
+RULE_MANY_DELETED_FILES_TITLE="High volume of deleted files"
+RULE_MANY_DELETED_FILES_ASSESSMENT="Large number of deleted files detected."
+RULE_MANY_DELETED_FILES_CONFIDENCE="MEDIUM"

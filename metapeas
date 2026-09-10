@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+VERSION="0.2.0"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# ─── Source Libraries ───────────────────────────────────────────────────────
+source "$ROOT/lib/common.sh"
+source "$ROOT/lib/findings.sh"
+source "$ROOT/lib/timeline.sh"
+source "$ROOT/lib/correlate.sh"
+source "$ROOT/lib/recurse.sh"
+source "$ROOT/lib/rules.sh"
+source "$ROOT/lib/report.sh"
+source "$ROOT/lib/detect.sh"
+
+# ─── Usage ──────────────────────────────────────────────────────────────────
+usage() {
+  cat <<USAGE
+MetaPEAS $VERSION - Multi-Artifact Triage, Enumeration & Analysis Suite
+Developed by Whilmar Bitoco
+
+Usage: metapeas [options] <file|directory> [...]
+
+Options:
+  --quick             High-value first-pass checks (skip expensive analysis)
+  --deep              Enable all checks including expensive analysis (default)
+  --json              Emit machine-readable JSON report
+  --quiet             Show findings and summary only
+  --output DIR        Store extracted artifacts and report data in DIR
+  --max-depth N       Recursive analysis depth (default: 4)
+  --max-size MB       Max extracted file size (default: 100)
+  --max-files N       Max recursively analyzed artifacts (default: 200)
+  --no-recurse        Disable recursive analysis
+  --no-color          Disable terminal colors
+  --version           Print version
+  -h, --help          Show this help
+
+Examples:
+  metapeas evidence.dd
+  metapeas --quick capture.pcap
+  metapeas --deep --json --output ./report suspicious.zip
+  metapeas ./evidence/
+USAGE
+}
+
+# ─── Parse Arguments ────────────────────────────────────────────────────────
+MODE="deep"
+JSON=0
+QUIET=0
+RECURSE=1
+MAX_DEPTH=4
+MAX_SIZE_MB=100
+MAX_FILES=200
+OUT=""
+NO_COLOR="${NO_COLOR:-0}"
+TARGETS=()
+
+while (($#)); do
+  case "$1" in
+    --quick)       MODE="quick"; shift ;;
+    --deep)        MODE="deep"; shift ;;
+    --json)        JSON=1; shift ;;
+    --quiet)       QUIET=1; shift ;;
+    --output)      OUT="${2:-}"; [[ -n "$OUT" ]] || die "--output requires a directory"; shift 2 ;;
+    --max-depth)   MAX_DEPTH="${2:-}"; shift 2 ;;
+    --max-size)    MAX_SIZE_MB="${2:-}"; shift 2 ;;
+    --max-files)   MAX_FILES="${2:-}"; shift 2 ;;
+    --no-recurse)  RECURSE=0; shift ;;
+    --no-color)    NO_COLOR=1; export NO_COLOR=1; shift ;;
+    --version)     echo "$VERSION"; exit 0 ;;
+    -h|--help)     usage; exit 0 ;;
+    -*)            die "Unknown option: $1" ;;
+    *)             TARGETS+=("$1"); shift ;;
+  esac
+done
+
+((${#TARGETS[@]})) || { usage; exit 1; }
+[[ "$MAX_DEPTH" =~ ^[0-9]+$ ]] || die "max-depth must be numeric"
+[[ "$MAX_SIZE_MB" =~ ^[0-9]+$ ]] || die "max-size must be numeric"
+[[ "$MAX_FILES" =~ ^[0-9]+$ ]] || die "max-files must be numeric"
+
+# ─── Initialize Runtime ─────────────────────────────────────────────────────
+init_runtime "$OUT" "$JSON"
+
+# ─── Initialize deferred engines ────────────────────────────────────────────
+timeline_init
+rules_init
+correlate_init
+
+# ─── Banner ─────────────────────────────────────────────────────────────────
+banner "$VERSION"
+
+# ─── Collect Tool Versions ──────────────────────────────────────────────────
+for tool in file sha256sum md5sum strings xxd binwalk exiftool tshark capinfos \
+            fls mmls fsstat istat icat tsk_recover sgdisk fdisk \
+            vol volatility3 unzip 7z unrar tar \
+            pngcheck zsteg steghide stegseek foremost \
+            ffprobe pdfinfo pdftotext oleid objdump; do
+  check_tool "$tool" 2>/dev/null
+done
+
+# ─── Report Tool Versions ──────────────────────────────────────────────────
+report_tool_versions
+
+# ─── Process Targets ────────────────────────────────────────────────────────
+if (( JSON )); then
+  report_json_init "$VERSION"
+  first=1
+fi
+
+for target in "${TARGETS[@]}"; do
+  [[ -e "$target" ]] || { warn "Target does not exist: $target"; continue; }
+
+  if (( JSON )); then
+    (( first )) || printf ',' >> "$REPORT_JSON"
+    first=0
+    local_hash=$(sha256 "$target")
+    report_json_target "$target" "unknown" "$(file_magic "$target")" "$local_hash"
+  fi
+
+  run_target "$target"
+done
+
+if (( JSON )); then
+  report_json_close_targets
+fi
+
+# ─── Deduplicate Findings ──────────────────────────────────────────────────
+finding_deduplicate
+
+# ─── Build Correlation Chains ───────────────────────────────────────────────
+correlate_build_chains 300
+
+# ─── Output Findings ───────────────────────────────────────────────────────
+if ! (( JSON )); then
+  section "TRIAGE"
+  finding_render_all
+fi
+
+# ─── Output Correlation Chains ──────────────────────────────────────────────
+if ! (( JSON )); then
+  correlate_render_chains
+fi
+
+# ─── Output Timeline ────────────────────────────────────────────────────────
+if ! (( JSON )); then
+  timeline_render
+fi
+
+# ─── Output Priority Queue ──────────────────────────────────────────────────
+if ! (( JSON )); then
+  finding_priority_queue
+fi
+
+# ─── Finalize ───────────────────────────────────────────────────────────────
+if (( JSON )); then
+  report_json_findings_start
+  first=1
+  for fpath in "$TMPROOT/findings_store"/*.finding; do
+    [[ -f "$fpath" ]] || continue
+    (( first )) || printf ',' >> "$REPORT_JSON"
+    first=0
+    _finding_to_json "$fpath" >> "$REPORT_JSON"
+  done
+  report_json_findings_end
+  report_json_summary
+  report_json_finalize
+fi
+
+finish_runtime "$JSON"
+exit 0

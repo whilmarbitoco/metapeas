@@ -1,0 +1,275 @@
+#!/usr/bin/env bash
+# MetaPEAS — Artifact Identification Engine
+# Identifies artifact type using magic bytes, file signatures, extensions, and `file` command.
+# Cross-validates identification methods and flags discrepancies.
+
+# ─── Identification ─────────────────────────────────────────────────────────
+identify_file() {
+  local f="$1"
+  if cmd_exists file; then file -b "$f" 2>/dev/null; else echo "unknown"; fi
+}
+
+# ─── Artifact Type Detection ────────────────────────────────────────────────
+# Returns structured identification: type, magic, extension, cross-validation
+artifact_type() {
+  local f="$1"
+  local desc="$2"
+  local base ext_type magic_type file_type agreed_type
+
+  base="$(basename "$f" | tr '[:upper:]' '[:lower:]')"
+
+  # Extension-based type (claimed type)
+  ext_type=$(_extension_type "$base")
+
+  # Magic-byte type (actual type)
+  magic_type=$(file_magic "$f")
+
+  # `file` command type
+  file_type=$(_file_cmd_type "$desc")
+
+  # Cross-validate and determine agreed type
+  agreed_type=$(_cross_validate "$ext_type" "$magic_type" "$file_type" "$desc")
+
+  # Check for discrepancy
+  local discrepancy=0
+  if [[ "$ext_type" != "unknown" ]] && [[ "$magic_type" != "UNKNOWN" ]] && \
+     [[ "$ext_type" != "$agreed_type" ]]; then
+    discrepancy=1
+  fi
+
+  # Emit structured identification
+  printf 'type=%s\n' "$agreed_type"
+  printf 'magic=%s\n' "$magic_type"
+  printf 'extension_type=%s\n' "$ext_type"
+  printf 'file_type=%s\n' "$file_type"
+  printf 'discrepancy=%d\n' "$discrepancy"
+  printf 'original_ext=%s\n' "${base##*.}"
+}
+
+_extension_type() {
+  local base="$1"
+  case "$base" in
+    *.pcap|*.pcapng)                                        echo "pcap" ;;
+    *.dd|*.img|*.raw|*.001)                                 echo "disk" ;;
+    *.e01)                                                  echo "disk" ;;
+    *.aff|*.aff4)                                           echo "disk" ;;
+    *.vhd|*.vhdx)                                           echo "disk" ;;
+    *.qcow2)                                                echo "disk" ;;
+    *.dmp|*.rawmem|*.mem|*.lime|*.elfcore)                 echo "memory" ;;
+    *.vmem|*.vmsn|*.vmss|*.vmtm)                           echo "memory" ;;
+    *.zip|*.jar|*.apk|*.xapk)                              echo "archive" ;;
+    *.7z)                                                   echo "archive" ;;
+    *.tar|*.tgz|*.tar\.gz|*.tar\.bz2|*.tar\.xz)           echo "archive" ;;
+    *.gz|*.bz2|*.xz|*.zst)                                 echo "archive" ;;
+    *.rar)                                                  echo "archive" ;;
+    *.png|*.jpg|*.jpeg|*.gif|*.bmp|*.tif|*.tiff|*.webp|*.ico|*.svg) echo "image" ;;
+    *.wav|*.mp3|*.flac|*.ogg|*.m4a|*.aac|*.wma|*.opus)    echo "audio" ;;
+    *.mp4|*.mkv|*.avi|*.mov|*.webm|*.wmv|*.flv|*.m4v|*.3gp) echo "video" ;;
+    *.pdf)                                                  echo "document" ;;
+    *.doc|*.docx|*.xls|*.xlsx|*.ppt|*.pptx|*.odt|*.ods|*.odp|*.rtf) echo "document" ;;
+    *.exe|*.dll|*.sys|*.scr|*.com|*.msi|*.appx|*.bundle)  echo "executable" ;;
+    *.elf|*.so|*.o|*.bin|*.ko)                             echo "executable" ;;
+    *.sh|*.bash|*.zsh|*.csh|*.ksh)                         echo "executable" ;;
+    *.py|*.pl|*.rb|*.js)                                   echo "executable" ;;
+    *.ps1|*.psm1|*.psd1|*.bat|*.cmd|*.vbs|*.vbe|*.js|*.wsf|*.hta) echo "executable" ;;
+    *)                                                      echo "unknown" ;;
+  esac
+}
+
+_file_cmd_type() {
+  local desc="$1"
+  if printf '%s' "$desc" | grep -Eiq 'pcap|capture file|tcpdump'; then echo "pcap"
+  elif printf '%s' "$desc" | grep -Eiq 'filesystem|disk image|DOS/MBR|GPT|partition|boot sector'; then echo "disk"
+  elif printf '%s' "$desc" | grep -Eiq 'memory dump|crash dump|core file|VMCORE'; then echo "memory"
+  elif printf '%s' "$desc" | grep -Eiq 'PNG|JPEG|image data|GIF|bitmap|TIFF|WebP'; then echo "image"
+  elif printf '%s' "$desc" | grep -Eiq 'Audio|WAVE|MPEG audio|FLAC|Ogg|Opus'; then echo "audio"
+  elif printf '%s' "$desc" | grep -Eiq 'ISO Media|Matroska|AVI|video|MP4|WebM'; then echo "video"
+  elif printf '%s' "$desc" | grep -Eiq 'Zip archive|7-zip|tar archive|RAR archive|gzip compressed|XZ compressed'; then echo "archive"
+  elif printf '%s' "$desc" | grep -Eiq 'PDF|Microsoft Word|Microsoft Excel|Microsoft PowerPoint|OpenDocument|Rich Text'; then echo "document"
+  elif printf '%s' "$desc" | grep -Eiq 'PE32|PE32\+|ELF|executable|script|text.*executable'; then echo "executable"
+  elif printf '%s' "$desc" | grep -Eiq 'SQLite|database'; then echo "database"
+  else echo "unknown"
+  fi
+}
+
+_cross_validate() {
+  local ext="$1" magic="$2" filecmd="$3" desc="$4"
+
+  # Priority: magic bytes > file command > extension
+  case "$magic" in
+    ZIP|PNG|JPEG|ELF|PE|RAR|7Z|GZIP|XZ|GIF|ICO|MKV|PDF|OLE|SQLITE|LZMA)
+      echo "$(_magic_to_type "$magic")" ;;
+    UNKNOWN)
+      # Fall back to file command
+      case "$filecmd" in
+        pcap|disk|memory|image|audio|video|archive|document|executable)
+          echo "$filecmd" ;;
+        *)
+          # Fall back to extension
+          echo "$ext" ;;
+      esac ;;
+    MBR|GPT)
+      echo "disk" ;;
+    *)
+      echo "$ext" ;;
+  esac
+}
+
+_magic_to_type() {
+  local magic="$1"
+  case "$magic" in
+    ZIP)         echo "archive" ;;
+    PNG)         echo "image" ;;
+    JPEG)        echo "image" ;;
+    ELF)         echo "executable" ;;
+    PE)          echo "executable" ;;
+    RAR)         echo "archive" ;;
+    7Z)          echo "archive" ;;
+    GZIP)        echo "archive" ;;
+    XZ)          echo "archive" ;;
+    GIF)         echo "image" ;;
+    ICO)         echo "image" ;;
+    MKV)         echo "video" ;;
+    PDF)         echo "document" ;;
+    OLE)         echo "document" ;;
+    SQLITE)      echo "database" ;;
+    LZMA)        echo "archive" ;;
+    *)           echo "unknown" ;;
+  esac
+}
+
+# ─── Target Runner ──────────────────────────────────────────────────────────
+run_target() {
+  local target="$1"
+
+  if [[ -d "$target" ]]; then
+    section "DIRECTORY SCAN"
+    info "Target: $target"
+    local count=0
+    while IFS= read -r -d '' f; do
+      (( count++ ))
+      (( count > MAX_FILES )) && { warn "Reached max file limit ($MAX_FILES). Stopping directory scan."; break; }
+      analyze_one "$f"
+    done < <(find "$target" -type f -print0 2>/dev/null | sort -z)
+    return
+  fi
+
+  # Structured identification
+  local id_output
+  id_output=$(artifact_type "$target" "$(identify_file "$target")")
+
+  local type="" magic="" discrepancy=0 original_ext=""
+  while IFS='=' read -r key val; do
+    case "$key" in
+      type)         type="$val" ;;
+      magic)        magic="$val" ;;
+      discrepancy)  discrepancy="$val" ;;
+      original_ext) original_ext="$val" ;;
+    esac
+  done <<< "$id_output"
+
+  ARTIFACTS=$((ARTIFACTS + 1))
+
+  section "IDENTIFICATION"
+  info "Target:    $target"
+  info "Type:      $type"
+  info "Magic:     $magic"
+  info "Extension: .${original_ext}"
+  info "Size:      $(size_h "$target")"
+  info "SHA256:    $(sha256 "$target")"
+
+  # Flag discrepancy
+  if (( discrepancy )); then
+    local actual_type
+    actual_type=$(_magic_to_type "$magic")
+    finding_detailed \
+      "$CATEGORY_ANTI_FORENSICS" \
+      "POTENTIAL" \
+      "File extension does not match actual content type" \
+      "$target" \
+      "File claims to be '.${original_ext}' but magic bytes indicate ${actual_type} (${magic}). This may indicate deliberate renaming to evade detection." \
+      "MEDIUM" \
+      --evidence "Extension suggests: ${original_ext}" \
+      --evidence "Magic bytes indicate: ${magic} (${actual_type})" \
+      --evidence "File command reports: $(identify_file "$target")" \
+      --recommend "Treat file as ${actual_type}, not ${original_ext}" \
+      --recommend "Analyze using the ${actual_type} playbook" \
+      --recommend "Check for other renamed files in the same location"
+  fi
+
+  # Dispatch to playbook
+  case "$type" in
+    disk)        _playbook_dispatch "$target" "disk" ;;
+    pcap)        _playbook_dispatch "$target" "pcap" ;;
+    image)       _playbook_dispatch "$target" "image" ;;
+    audio)       _playbook_dispatch "$target" "audio" ;;
+    video)       _playbook_dispatch "$target" "video" ;;
+    archive)     _playbook_dispatch "$target" "archive" ;;
+    document)    _playbook_dispatch "$target" "document" ;;
+    memory)      _playbook_dispatch "$target" "memory" ;;
+    executable)  _playbook_dispatch "$target" "executable" ;;
+    database)    _playbook_dispatch "$target" "database" ;;
+    *)           playbook_unknown "$target" "$(identify_file "$target")" ;;
+  esac
+}
+
+_playbook_dispatch() {
+  local target="$1" type="$2"
+  local pb="$ROOT/playbooks/${type}.sh"
+  if [[ -f "$pb" ]]; then
+    source "$pb"
+    "playbook_${type}" "$target"
+  else
+    playbook_unknown "$target" "No playbook available for type: $type"
+  fi
+}
+
+# ─── Recursive Analysis Entry ───────────────────────────────────────────────
+analyze_one() {
+  local f="$1"
+  (( ARTIFACTS >= MAX_FILES )) && return
+  [[ -f "$f" ]] || return
+
+  local id_output
+  id_output=$(artifact_type "$f" "$(identify_file "$f")")
+
+  local type=""
+  while IFS='=' read -r key val; do
+    [[ "$key" == "type" ]] && type="$val"
+  done <<< "$id_output"
+
+  ARTIFACTS=$((ARTIFACTS + 1))
+  log "${DIM}[+] Recursive artifact: $(basename "$f") [$type]${RESET}"
+
+  _playbook_dispatch "$f" "$type"
+}
+
+# ─── Unknown Artifact ──────────────────────────────────────────────────────
+playbook_unknown() {
+  local f="$1" desc="$2"
+  section "TRIAGE"
+  info "No specialized playbook matched this artifact."
+  info "Description: $desc"
+
+  if [[ -r "$f" ]] && cmd_exists strings; then
+    local sample
+    sample=$(strings -n 8 "$f" 2>/dev/null | head -n 20)
+    local count
+    count=$(echo "$sample" | wc -l)
+    (( count > 0 )) && info "Printable strings sample ($count lines):"
+    (( count > 0 )) && printf '%s\n' "$sample" | head -n 10 | while IFS= read -r line; do log_dim "  $line"; done
+  fi
+
+  finding_detailed \
+    "$CATEGORY_HIDDEN_DATA" \
+    "INTERESTING" \
+    "Unsupported or unidentified artifact" \
+    "$f" \
+    "MetaPEAS could not select a specialized playbook for this artifact. Manual inspection is recommended." \
+    "LOW" \
+    --evidence "File identification: $desc" \
+    --evidence "Magic bytes: $(file_magic "$f")" \
+    --recommend "Inspect file signature and metadata manually" \
+    --recommend "Determine file type with specialized tools" \
+    --recommend "Add a playbook if this artifact type is relevant to the investigation"
+}
