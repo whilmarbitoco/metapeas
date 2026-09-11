@@ -14,6 +14,7 @@ source "$ROOT/lib/rules.sh"
 source "$ROOT/lib/report.sh"
 source "$ROOT/lib/detect.sh"
 source "$ROOT/lib/juicy.sh"
+source "$ROOT/lib/mactimeline.sh"
 
 # ─── Usage ──────────────────────────────────────────────────────────────────
 usage() {
@@ -36,6 +37,7 @@ Options:
   --no-juice          Disable juicy string/flag/credential pattern scan
   --juice-max-mb N    Max bytes scanned for juicy patterns per artifact (default 512)
   --no-color          Disable terminal colors
+  --mactime           Show complete MAC timeline (uncapped) for disk images
   --version           Print version
   -h, --help          Show this help
 
@@ -59,6 +61,7 @@ OUT=""
 NO_COLOR="${NO_COLOR:-0}"
 JUICY_SCAN=1
 JUICE_MAX_MB=512
+MACMODE=0
 TARGETS=()
 
 while (($#)); do
@@ -75,6 +78,7 @@ while (($#)); do
     --no-juice)    JUICY_SCAN=0; shift ;;
     --juice-max-mb) JUICE_MAX_MB="${2:-}"; [[ -n "$JUICE_MAX_MB" ]] || die "--juice-max-mb requires a value"; shift 2 ;;
     --no-color)    NO_COLOR=1; export NO_COLOR=1; shift ;;
+    --mactime)     MACMODE=1; shift ;;
     --version)     echo "$VERSION"; exit 0 ;;
     -h|--help)     usage; exit 0 ;;
     -*)            die "Unknown option: $1" ;;

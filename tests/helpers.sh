@@ -46,7 +46,7 @@ assert_not_contains() {
 }
 
 assert_file_exists() {
-  local filepath="$1" test_name="$3"
+  local filepath="$1" test_name="$2"
   if [[ -f "$filepath" ]]; then
     printf '  %sPASS%s  %s\n' "$T_GREEN" "$T_RESET" "$test_name"
     PASS_COUNT=$((PASS_COUNT + 1))

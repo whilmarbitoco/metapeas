@@ -148,6 +148,11 @@ timeline_render() {
       DOWNLOAD)  etype_color="$C" ;;
       CONNECT)   etype_color="$M" ;;
       PERSIST)   etype_color="$CLR_POTENTIAL" ;;
+      MODIFIED)  etype_color="$G" ;;
+      ACCESSED)  etype_color="$C" ;;
+      CHANGED)   etype_color="$Y" ;;
+      BORN)      etype_color="$M" ;;
+      FILESYSTEM_ACTIVITY) etype_color="$C" ;;
     esac
 
     printf '  %-22s  %s%-30s%s  %s%-14s%s  %s%s%s\n' \
@@ -199,6 +204,14 @@ timeline_stats() {
   (( first_epoch > 0 && last_epoch > 0 )) && duration=$((last_epoch - first_epoch))
 
   echo "$total $duration $first_ts"
+}
+
+# ─── Timeline Bucket Helper (used by mactimeline) ──────────────────────────
+# Usage: timeline_add_bucket <ts> <verb> <count> <etype>
+# verb/count are informational text; etype is MODIFIED|ACCESSED|CHANGED|BORN|FILESYSTEM_ACTIVITY
+timeline_add_bucket() {
+  local ts="$1" verb="$2" count="$3" etype="$4"
+  timeline_add_event "$ts" "filesystem" "$etype" "$count file(s) $verb" ""
 }
 
 # ─── Initialize (deferred — called after TMPROOT is set) ───────────────────

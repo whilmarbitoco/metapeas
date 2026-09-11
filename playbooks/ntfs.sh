@@ -3,6 +3,7 @@
 # MFT analysis, timestamp comparison, ADS detection, USN Journal, Recycle Bin.
 
 source "$ROOT/playbooks/_common.sh"
+source "$ROOT/lib/mactimeline.sh"
 
 playbook_ntfs() {
   local f="$1"
@@ -69,92 +70,35 @@ _ntfs_check_mft() {
     "filesystem" "ANALYZE" "MFT: $entry_count entries, $deleted_count deleted" ""
 }
 
-# ─── Timestamp Analysis ────────────────────────────────────────────────────
+# ─── Timestamp Analysis (via generic engine) ────────────────────────────────
 _ntfs_check_timestamps() {
   local f="$1" work="$2"
 
   report_check_header "NTFS timestamp analysis"
 
   if ! cmd_exists fls; then
+    report_dependency_missing fls "NTFS timestamp analysis"
     return
   fi
 
-  # Get files with timestamps using fls -m (machine-readable)
-  local timestamp_data
-  timestamp_data=$(fls -r -m "" "$f" 2>/dev/null | head -n 500)
+  local body="$work/ntfs_body.txt"
+  fls -r -m "" "$f" > "$body" 2>/dev/null
 
-  if [[ -z "$timestamp_data" ]]; then
+  if [[ ! -s "$body" ]]; then
     check_result_none "Timestamp entries"
     return
   fi
 
-  # Parse fls -m output: inode|type|meta_addr|name|ctime|crtime|mtime|atime
-  local anomalies=0
-  local suspicious_count=0
-
-  while IFS='|' read -r inode type meta_addr name ctime crtime mtime atime rest; do
-    [[ -z "$inode" ]] && continue
-    [[ "$type" == "r/r" ]] || continue  # only regular files
-
-    # Check for timestamp anomalies
-    # 1. Creation time in future
-    # 2. $SI and $FN mismatch (approximate via different timestamp fields)
-    # 3. Very old timestamps on recent-looking files
-    # 4. Identical timestamps (all zeros or all same)
-
-    if [[ "$ctime" =~ ^[0-9]+$ ]] && (( ctime > 1600000000 )); then
-      # Normal range
-      :
-    elif [[ "$ctime" == "0" ]] || [[ -z "$ctime" ]]; then
-      # Zeroed timestamp — suspicious
-      suspicious_count=$((suspicious_count + 1))
-      if (( suspicious_count <= 10 )); then
-        log_dim "  Zeroed creation timestamp: $name"
-      fi
-    fi
-
-    # Check for files with $SI/$FN mismatch indicators
-    # (fls doesn't directly give both, but we can check for anomalies)
-    if [[ "$ctime" != "0" ]] && [[ "$mtime" != "0" ]] && [[ "$atime" != "0" ]]; then
-      if [[ "$ctime" == "$mtime" ]] && [[ "$mtime" == "$atime" ]]; then
-        # All timestamps identical — could indicate timestomping
-        anomalies=$((anomalies + 1))
-      fi
-    fi
-
-  done <<< "$timestamp_data"
-
-  if (( suspicious_count > 0 )); then
-    finding_detailed \
-      "POTENTIAL" \
-      "$CATEGORY_ANTI_FORENSICS" \
-      "Timestamp anomalies detected" \
-      "$f" \
-      "$suspicious_count file(s) have zeroed or anomalous timestamps. This may indicate anti-forensic timestamp manipulation." \
-      "MEDIUM" \
-      --evidence "Files with anomalous timestamps: $suspicious_count" \
-      --evidence "Check performed on MFT $STANDARD_INFORMATION and $FILE_NAME attributes" \
-      --recommend "Compare $SI and $FN timestamps for flagged files" \
-      --recommend "Check USN Journal for file modification history" \
-      --recommend "Correlate with Prefetch and Amcache"
+  local sectors=""
+  if [[ -s "$work/partitions.tsv" ]]; then
+    sectors=$(head -1 "$work/partitions.tsv" | cut -f2 2>/dev/null)
+    [[ "$sectors" =~ ^[0-9]+$ ]] || sectors=""
   fi
 
-  if (( anomalies > 5 )); then
-    finding_detailed \
-      "INTERESTING" \
-      "$CATEGORY_ANTI_FORENSICS" \
-      "Multiple files with identical timestamp sets" \
-      "$f" \
-      "$anomalies files have identical creation/modification/access timestamps, which may indicate batch timestamp modification." \
-      "LOW" \
-      --evidence "Files with identical timestamp sets: $anomalies" \
-      --recommend "Investigate if batch modification was legitimate" \
-      --recommend "Compare with USN Journal activity"
-  fi
-
-  # Record event
-  correlate_event_record "$(date -u '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" \
-    "filesystem" "ANALYZE" "NTFS timestamps: $suspicious_count anomalies" ""
+  mac_record_timeline "$body"
+  mac_timeline_render "$f" "$body" "${INIT_OUT:-$work}/extracted/ntfs_mactime.txt"
+  mac_check_timestomp "$f" "$body"
+  mac_check_flagged_content "$f" "$body" "$sectors" "${INIT_OUT:-$work}/extracted/ntfs_timestomped"
 }
 
 # ─── Alternate Data Streams ────────────────────────────────────────────────

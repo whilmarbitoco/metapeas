@@ -3,6 +3,7 @@
 # Partition analysis, filesystem detection, deleted data recovery, unallocated space analysis.
 
 source "$ROOT/playbooks/_common.sh"
+source "$ROOT/lib/mactimeline.sh"
 
 playbook_disk() {
   local f="$1"
@@ -23,7 +24,13 @@ playbook_disk() {
   # ─── Step 4: Deleted Data ─────────────────────────────────────────────
   _disk_check_deleted "$f" "$work"
 
-  # ─── Step 5: Unallocated Space ────────────────────────────────────────
+  # ─── Step 4b: Deleted Content Juicy Hunt ───────────────────────────────
+  _disk_hunt_deleted_content "$f" "$work" "$(_disk_first_partition_sector "$work")"
+
+  # ─── Step 5: MAC Timeline & Timestomping ──────────────────────────────
+  _disk_check_mac_timeline "$f" "$work"
+
+  # ─── Step 6: Unallocated Space ────────────────────────────────────────
   _disk_check_unallocated "$f" "$work"
 
   # ─── Step 6: Dispatch to Filesystem-Specific Playbooks ────────────────
@@ -265,6 +272,85 @@ _disk_check_deleted() {
       check_result_none "Deleted entries"
     fi
   fi
+}
+
+# ─── Deleted Content Juicy Hunt ─────────────────────────────────────────────
+# Deleted files can still hold the flag/secret (tsk_recover restores their
+# contents). Recover them, run the juicy engine over the contents, and give the
+# user the exact extraction command for manual follow-up.
+_disk_hunt_deleted_content() {
+  local f="$1" work="$2" sectors="${3:-}"
+
+  (( JUICY_SCAN )) || return 0
+  command -v icat >/dev/null 2>&1 || return 0
+  command -v tsk_recover >/dev/null 2>&1 || return 0
+
+  report_check_header "Deleted content juicy analysis"
+
+  local rec_dir="${INIT_OUT:-$work}/extracted/deleted-carvings"
+  mkdir -p "$rec_dir"
+  tsk_recover ${sectors:+-o "$sectors"} "$f" "$rec_dir" >/dev/null 2>&1
+  local rec_count
+  rec_count=$(find "$rec_dir" -type f 2>/dev/null | wc -l)
+
+  if (( rec_count == 0 )); then
+    rm -rf "$rec_dir"
+    check_result_none "Recoverable deleted content"
+    return
+  fi
+  log_value "Deleted files recovered" "$rec_count"
+
+  local idx=0 before=$FINDINGS rf cap=25
+  [[ "$MODE" == "deep" ]] && cap=100
+  while IFS= read -r -d '' rf; do
+    ((idx++))
+    (( idx > cap )) && { log_dim "Capped juicy scan at $cap recovered deleted files"; break; }
+    juicy_scan "$rf" "deleted-content"
+  done < <(find "$rec_dir" -type f -print0 2>/dev/null | sort -z)
+
+  local delta=$((FINDINGS - before))
+  if (( delta > 0 )); then
+    local icmd="icat ${sectors:+-o $sectors }$f <inode>"
+    finding_detailed \
+      "INTERESTING" "$CATEGORY_ANTI_FORENSICS" \
+      "Flag indicators in deleted file contents" "$f" \
+      "$delta juicy marker(s) (flags/credentials/keys) surfaced from $rec_count deleted file(s) recovered out of the filesystem — deleted evidence can still yield the objective." \
+      "MEDIUM" \
+      --evidence "Tool source: tsk_recover / icat (Sleuth Kit)" \
+      --evidence "Recovered contents stored at: $rec_dir" \
+      --recommend "Re-run full extraction with: tsk_recover ${sectors:+-o $sectors }$f <outdir>" \
+      --recommend "Manually carve one entry with: $icmd" \
+      --recommend "Review the entry type and surrounding files for the recovered marker"
+    correlate_event_record "$(date -u '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" \
+      "filesystem" "DISCOVERED" "Juicy markers in deleted contents" ""
+  else
+    log_dim "No juicy markers in recovered deleted content"
+  fi
+}
+
+# Best-effort filesystem offset from sgdisk partition info (start sector).
+_disk_first_partition_sector() {
+  local work="$1"
+  [[ -s "$work/partitions.tsv" ]] || return 0
+  local s
+  s=$(head -1 "$work/partitions.tsv" | cut -f2 2>/dev/null)
+  [[ "$s" =~ ^[0-9]+$ ]] && printf '%s' "$s"
+}
+
+# ─── MAC Timeline & Timestomping ────────────────────────────────────────────
+_disk_check_mac_timeline() {
+  local f="$1" work="$2"
+
+  local body="$work/mac_body.txt"
+  local sectors
+  sectors=$(_disk_first_partition_sector "$work")
+
+  mac_timeline_build "$f" "$body" "$sectors" || { check_result_none "MAC timeline entries"; return 0; }
+
+  mac_record_timeline "$body"
+  mac_timeline_render "$f" "$body" "${INIT_OUT:-$work}/extracted/mactime.txt"
+  mac_check_timestomp "$f" "$body"
+  mac_check_flagged_content "$f" "$body" "$sectors" "${INIT_OUT:-$work}/extracted/timestomped"
 }
 
 # ─── Unallocated Space ─────────────────────────────────────────────────────

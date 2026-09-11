@@ -168,4 +168,36 @@ assert_contains "$output" "Encoded: cGljb0NURnt0aGVfbTN0YWRhdGFfMXNfbW9kaWZpZWR9
 assert_contains "$output" "→ $TMP/b64/license.txt
      → picoCTF{the_m3tadata_1s_modified}" "Recap shows path first, then arrow + content"
 
+# ─── Test 52: MAC timeline + timestomping on planted ext4 image ─────────────
+if command -v mke2fs >/dev/null 2>&1 && command -v debugfs >/dev/null 2>&1; then
+  mkdir -p "$TMP/mac/root" "$TMP/mac/cleanroot"
+  printf 'planted_flag_content\n' > "$TMP/mac/root/flag.txt"
+  printf 'root:x:0:0:root:/root:/bin/bash\n' > "$TMP/mac/root/passwd"
+  truncate -s 16M "$TMP/mac/fs.dd"
+  mke2fs -q -F -d "$TMP/mac/root" -t ext4 "$TMP/mac/fs.dd" >/dev/null 2>&1
+  debugfs -w -R 'set_inode_field /flag.txt ctime 1600000000' "$TMP/mac/fs.dd" >/dev/null 2>&1
+
+  # Clean control image (no timestomp planted)
+  printf 'other\n' > "$TMP/mac/cleanroot/other.txt"
+  truncate -s 16M "$TMP/mac/clean.dd"
+  mke2fs -q -F -d "$TMP/mac/cleanroot" -t ext4 "$TMP/mac/clean.dd" >/dev/null 2>&1
+  clean_out=$("$ROOT/metapeas" --no-color --quiet "$TMP/mac/clean.dd" 2>&1)
+  assert_not_contains "$clean_out" "Timestomped modification time" "Clean ext4 does not trigger timestomping"
+
+  output=$("$ROOT/metapeas" --no-color --output "$TMP/mac/out" "$TMP/mac/fs.dd" 2>&1)
+  exit_code=$?
+  assert_exit_code 0 $exit_code "Timestomped ext4 runs without error"
+  assert_contains "$output" "MAC timeline" "MAC timeline section rendered"
+  assert_contains "$output" "Timestamp anomaly analysis" "Timestamp anomaly section rendered"
+  assert_contains "$output" "Timestomped modification time" "mtime > ctime timestomp detected (HIGH)"
+  assert_contains "$output" "Full MACTIME timeline" "mactime dump path reported"
+  assert_file_exists "$TMP/mac/out/extracted/mactime.txt" "Full mactime timeline file persisted"
+
+  out2=$("$ROOT/metapeas" --no-color --quiet --mactime "$TMP/mac/fs.dd" 2>&1)
+  assert_exit_code 0 $? "--mactime flag accepted for disk images"
+else
+  printf '  %sSKIP%s  mke2fs/debugfs not available (mac test)\n' "$T_YELLOW" "$T_RESET"
+  SKIP_COUNT=$((SKIP_COUNT + 1))
+fi
+
 test_suite_end
