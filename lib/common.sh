@@ -259,8 +259,147 @@ label_entropy() {
   }'
 }
 
+# ─── String Analysis & Decode Resolver ──────────────────────────────────────
+# Shared chained decode resolver (base64 -> hex -> URL), bounded depth and
+# content-checked per hop. Used by the pcap DNS/payload decode layer and the
+# juicy encoded-secret pass. Globals DECODE_STEPS / DECODE_ORIG are set for
+# evidence ("Encoded: …" / "Decoded: … / steps: …").
+
+DECODE_ORIG=""
+DECODE_STEPS=""
+
+# printable_ratio <string>: fraction (0..1) of characters that are printable.
+printable_ratio() {
+  local s="$1" printable
+  [[ -n "$s" ]] || { echo "1.0000"; return; }
+  printable=$(printf '%s' "$s" | tr -cd '[:print:]' | wc -c)
+  awk -v p="$printable" -v t="${#s}" 'BEGIN{ printf "%.4f", (t ? p/t : 1) }'
+}
+
+url_decode() {
+  local s="$1"
+  if cmd_exists python3; then
+    printf '%s' "$s" | python3 -c 'import sys,urllib.parse
+s=sys.stdin.read()
+try:
+    out=urllib.parse.unquote_to_bytes(s).decode("utf-8", "replace")
+except Exception:
+    out=s
+sys.stdout.write(out)' 2>/dev/null || printf '%s' "$s"
+  else
+    printf '%s' "$s"
+  fi
+}
+
+# _hex_to_bytes <hex>: prints raw bytes
+_hex_to_bytes() { printf '%s' "$1" | xxd -r -p 2>/dev/null; }
+
+# _has_printable_run <string>: true if the string contains a 4+ char ASCII run
+_has_printable_run() {
+  printf '%s' "$1" | strings -n 4 2>/dev/null | grep -q .
+}
+
+# _normalize_decoded <string>: mangles decoded raw bytes into a single-line
+# printable form (concatenated printable runs) for evidence/matching.
+_normalize_decoded() {
+  printf '%s' "$1" | strings -n 4 2>/dev/null | paste -sd' ' - 2>/dev/null
+}
+
+# decode_resolve <candidate> [maxdepth]: attempts url -> b64 -> hex (repeated,
+# bounded). Content check per hop: a hop is only accepted when the result gains
+# a printable run and does not collapse to garbage. Prints the final decoded
+# form and returns 0 when at least one hop was applied; otherwise prints nothing
+# and returns 1. Sets DECODE_STEPS (e.g. "b64 -> hex") and DECODE_ORIG.
+decode_resolve() {
+  local cand="$1" maxdepth="${2:-4}"
+  local cur="$cand" steps="" applied="" i=0
+  DECODE_ORIG="$cand"
+  DECODE_STEPS=""
+
+  [[ -n "$cand" ]] || return 1
+
+  for (( i = 0; i < maxdepth; i++ )); do
+    applied=""
+    local len=${#cur}
+
+    # URL-encode: only when %xx escapes present
+    if [[ -z "$applied" ]] && [[ "$cur" == *%[0-9a-fA-F][0-9a-fA-F]* ]]; then
+      local nd
+      nd=$(url_decode "$cur")
+      if [[ "$nd" != "$cur" ]] && _has_printable_run "$nd" && (( ${#nd} > 0 )); then
+        cur="$nd"; steps="${steps:+$steps -> }url"; applied=1
+      fi
+    fi
+
+    # base64: charset-clean and len%4 != 1 (a base64 length can never be 1 mod 4)
+    if [[ -z "$applied" ]] && (( len >= 12 )) && [[ "$cur" =~ ^[A-Za-z0-9+/]{4,}={0,2}$ ]]; then
+      if (( len % 4 != 1 )); then
+        local bd
+        bd=$(printf '%s' "$cur" | base64 -d 2>/dev/null | tr -d '\000')
+        if [[ -n "$bd" ]] && _has_printable_run "$bd" && (( ${#bd} >= len / 4 )); then
+          cur=$(_normalize_decoded "$bd")
+          steps="${steps:+$steps -> }b64"; applied=1
+        fi
+      fi
+    fi
+
+    # pure hex (even length)
+    if [[ -z "$applied" ]] && (( len >= 12 )) && [[ "$cur" =~ ^[0-9a-fA-F]+$ ]] && (( len % 2 == 0 )); then
+      local hd
+      hd=$(_hex_to_bytes "$cur" | tr -d '\000')
+      if [[ -n "$hd" ]] && _has_printable_run "$hd"; then
+        cur=$(_normalize_decoded "$hd")
+        steps="${steps:+$steps -> }hex"; applied=1
+      fi
+    fi
+
+    # ROT13: pico-style case-spin obfuscation. First-hop only — never mid-chain,
+    # because rot13(x) twice returns x and would toggle forever between two
+    # printable forms (b64-decoded flag -> rot13'd -> back). Guards also stop
+    # all-digit identity strings.
+    if [[ -z "$applied" ]] && [[ -z "$steps" ]] && [[ "$cur" == *[A-Za-z]* ]] && (( ${#cur} >= 6 )); then
+      local rd
+      rd=$(printf '%s' "$cur" | tr 'A-Za-z' 'N-ZA-Mn-za-m')
+      if [[ "$rd" != "$cur" ]] && _has_printable_run "$rd" && [[ "$rd" == *[A-Za-z]* ]]; then
+        cur="$rd"; steps="${steps:+$steps -> }rot13"; applied=1
+      fi
+    fi
+
+    [[ -n "$applied" ]] || break
+  done
+
+  DECODE_STEPS="$steps"
+  if [[ -n "$steps" ]]; then
+    printf '%s' "$cur"
+    return 0
+  fi
+  return 1
+}
+
+# dec_run <candidate> [maxdepth]: runs decode_resolve in the CURRENT shell (no
+# command substitution) so the DECODE_STEPS / DECODE_ORIG globals survive for
+# evidence. Prints nothing; sets DEC to the plaintext, DEC_STEPS to the chain.
+# Returns 0 when at least one hop was applied. Reads only its own args/stdout
+# into a temp file — safe inside while-loops that consume stdin.
+dec_run() {
+  local df
+  df=$(mktemp)
+  if decode_resolve "$1" "${2:-4}" > "$df" 2>/dev/null; then
+    DEC=$(<"$df")
+    DEC_STEPS="$DECODE_STEPS"
+    rm -f "$df"
+    [[ -n "$DEC" ]]
+  else
+    DEC=""
+    rm -f "$df"
+    return 1
+  fi
+}
+
+# Runtime Management
 # ─── Runtime Management ─────────────────────────────────────────────────────
 INIT_OUT=""
+OUT_GIVEN=0
 REPORT_JSON=""
 TMPROOT=""
 FINDINGS=0
@@ -283,6 +422,7 @@ init_runtime() {
   trap 'rm -rf "$TMPROOT"' EXIT
 
   [[ -n "$INIT_OUT" ]] || INIT_OUT="$TMPROOT/output"
+  export INIT_OUT
   mkdir -p "$INIT_OUT"
   mkdir -p "$INIT_OUT/extracted"
   REPORT_JSON="$INIT_OUT/report.json"
@@ -290,6 +430,22 @@ init_runtime() {
 
   # Initialize correlation and timeline directories
   mkdir -p "$TMPROOT/correlation" "$TMPROOT/timeline" "$TMPROOT/findings_store"
+}
+
+# Persist a playbook's temp workspace into the user-requested output dir.
+# Without --output everything lives under $TMPROOT and is removed at exit, so
+# the report's claimed file paths would otherwise vanish after the run.
+_persist_extracted() {
+  local src="$1" label="$2"
+  (( OUT_GIVEN )) || return 0
+  [[ -n "$INIT_OUT" ]] || return 0
+  [[ -e "$src" ]] || return 0
+  if [[ -n "$(find "$src" -mindepth 1 2>/dev/null | head -1)" ]]; then
+    local dst="$INIT_OUT/extracted/${label}"
+    mkdir -p "$dst"
+    cp -a "$src"/. "$dst/" 2>/dev/null || return 0
+    info "Extracted artifacts persisted: $dst"
+  fi
 }
 
 finish_runtime() {

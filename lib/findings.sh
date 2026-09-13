@@ -215,7 +215,7 @@ _finding_what() {
       echo "Authentication token or secret that grants API/service access without interactive login." ;;
     "*connection string*"|*postgres*|*mysql*|*mongodb*|*sqlite*|*://*@*)
       echo "Database/URI connection string revealing a reachable service, account, and credential pair." ;;
-    *deleted*|*recover*|*carve*|*unallocated*|*fragment*|"*slack space*")
+    *deleted*|*carve*|*unallocated*|*fragment*|"*slack space*")
       echo "Deleted or unallocated data recovered from free space — content that was not supposed to survive." ;;
     *entropy*|*stego*|*hidden*|*embedded*|*lsb*|*zsteg*|*steghide*|*binwalk*)
       echo "High-entropy or embedded payload consistent with steganography or appended/trailing data." ;;
@@ -246,7 +246,7 @@ _finding_why() {
       res="Stolen tokens/keys authenticate without a password, survive password changes, and often carry long validity. Preserve the exact value, scope, and creation time so accidental access can be revoked cleanly." ;;
     "*connection string*"|*postgres*|*mysql*|*mongodb*|*sqlite*)
       res="A live connection string is a map straight to the data backend: its network reachability, its account, and its password. It directly enables data theft — confirm whether the credential still works and which hosts can reach it." ;;
-    *deleted*|*recover*|*carve*|*unallocated*|*fragment*)
+    *deleted*|*carve*|*unallocated*|*fragment*)
       res="Deleted content is often the pre-attack baseline or deliberately destroyed evidence; the timestamps on recovered files can contradict an attacker's account of when activity happened." ;;
     *entropy*|*stego*|*hidden*|*embedded*|*lsb*)
       res="Steganography hides the real payload inside an innocent-looking container — the public format is the decoy, so the actual content only becomes visible after extraction." ;;
@@ -301,7 +301,7 @@ _where_hint() {
 
 JUICY_HL_KEYWORDS='\b(password|passwd|pwd|secret|token|apikey|api[_-]?key|access[_-]?key|private[_-]?key|flag|ctf|bearer|jwt)\b|AKIA[0-9A-Z]{16}|https?://|[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}'
 
-JUICY_HL_CRIT='[A-Za-z0-9_./+=]*\b(?:picoCTF|H4G|[A-Za-z0-9_]*CTF|flag)\{[A-Za-z0-9_\-./+=]{1,512}\}|-----BEGIN (?:(?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY|CERTIFICATE)-----|AKIA[0-9A-Z]{16}|gh[pousr]_[0-9A-Za-z]{36,}|glpat-[0-9A-Za-z\-_]{20,}|eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}|discord(?:app)?\.com/api/webhooks/[0-9]{15,}/[A-Za-z0-9_\-]{20,}'
+JUICY_HL_CRIT='[A-Za-z0-9_./+=]*\b(?:picoCTF|H4G|[A-Za-z0-9_]*CTF|flag)\{[A-Za-z0-9_\-./+=]{1,512}\}|-----BEGIN (?:(?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY|CERTIFICATE)-----|AKIA[0-9A-Z]{16}|gh[pousr]_[0-9A-Za-z]{36,}|github_pat_[0-9A-Za-z_]{50,}|glpat-[0-9A-Za-z\-_]{20,}|(?:sk|pk)_(?:live|test)_[0-9a-zA-Z]{16,}|\bsk-[A-Za-z0-9]{24,}\b|eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}|discord(?:app)?\.com/api/webhooks/[0-9]{15,}/[A-Za-z0-9_\-]{20,}'
 
 _evidence_highlight_line() {
   local line="$1"
@@ -426,7 +426,14 @@ finding_deduplicate() {
     done < "$fpath"
 
     local dedup_key="${category}:${target}:${title}"
-    if grep -qF "$dedup_key" "$dedup_file" 2>/dev/null; then
+    # Value-aware dedup: decode-layer findings expose "Matched: <value>"; two
+    # findings that recovered the SAME value (even in different targets, e.g.
+    # the pcap payload pool vs an extracted object carrying the same flag)
+    # collapse to one, keyed on the recovered value instead of the file.
+    local mat
+    mat=$(grep -aoP 'EVIDENCE_[0-9]+=\s*Matched:[ \t]+\S.*$' "$fpath" 2>/dev/null | head -1 | sed 's/^EVIDENCE_[0-9]*=[ \t]*//')
+    [[ -n "$mat" ]] && dedup_key="VALUE:${mat}"
+    if grep -aqF -- "$dedup_key" "$dedup_file" 2>/dev/null; then
       rm -f "$fpath"
       FINDINGS=$((FINDINGS - 1))
       case "$sev" in

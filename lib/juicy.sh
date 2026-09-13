@@ -19,7 +19,7 @@ declare -A JUICY_GROUP_LABEL JUICY_GROUP_SEV JUICY_GROUP_CAT JUICY_GROUP_RE
 JUICY_GROUP_LABEL[flags]="CTF flag"
 JUICY_GROUP_SEV[flags]="HIGH"
 JUICY_GROUP_CAT[flags]="HIDDEN_DATA"
-JUICY_GROUP_RE[flags]='\b(?:flag|ctf|picoCTF|H4G|\w*CTF)\{[A-Za-z0-9_\-./+=]{1,512}\}'
+JUICY_GROUP_RE[flags]='\b(?:flag|ctf|h4g|\w*ctf|pwn|thm|htb|chtb|umh4g)\{[A-Za-z0-9_\-./+=]{1,512}\}'
 
 JUICY_GROUP_LABEL[ssh_keys]="SSH/PGP private key"
 JUICY_GROUP_SEV[ssh_keys]="HIGH"
@@ -29,7 +29,7 @@ JUICY_GROUP_RE[ssh_keys]='-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?
 JUICY_GROUP_LABEL[cloud_keys]="Cloud/API key"
 JUICY_GROUP_SEV[cloud_keys]="HIGH"
 JUICY_GROUP_CAT[cloud_keys]="CREDENTIAL_ACCESS"
-JUICY_GROUP_RE[cloud_keys]='\b(?:AKIA|ASIA|A3T[A-Z0-9]|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[0-9A-Z]{16}\b|AIza[0-9A-Za-z\-_]{35}|gh[pousr]_[0-9A-Za-z]{36,}|glpat-[0-9A-Za-z\-_]{20,}|(?:sk|pk)_(?:live|test)_[0-9a-zA-Z]{16,}|xox[baprs]-[0-9A-Za-z-]{10,}|\bAC[0-9a-f]{32}\b'
+JUICY_GROUP_RE[cloud_keys]='\b(?:AKIA|ASIA|A3T[A-Z0-9]|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[0-9A-Z]{16}\b|AIza[0-9A-Za-z\-_]{35}|github_pat_[0-9A-Za-z_]{50,}|gh[pousr]_[0-9A-Za-z]{36,}|glpat-[0-9A-Za-z\-_]{20,}|(?:sk|pk)_(?:live|test)_[0-9a-zA-Z]{16,}|\bsk-[A-Za-z0-9]{24,}\b|\brk-[A-Za-z0-9]{24,}\b|xox[baprs]-[0-9A-Za-z-]{10,}|\bAC[0-9a-f]{32}\b|\b[0-9]{12}-[0-9a-z]{32}\.apps\.googleusercontent\.com\b'
 
 JUICY_GROUP_LABEL[jwt_bearer]="JWT/bearer token"
 JUICY_GROUP_SEV[jwt_bearer]="HIGH"
@@ -86,20 +86,85 @@ JUICY_GROUP_SEV[docker_auth]="INTERESTING"
 JUICY_GROUP_CAT[docker_auth]="CREDENTIAL_ACCESS"
 JUICY_GROUP_RE[docker_auth]='"auth"\s*:\s*"[A-Za-z0-9+/=]{20,}"'
 
+JUICY_GROUP_LABEL[azure]="Azure credential material"
+JUICY_GROUP_SEV[azure]="HIGH"
+JUICY_GROUP_CAT[azure]="CREDENTIAL_ACCESS"
+JUICY_GROUP_RE[azure]='\b(?:AccountKey|AZURE_(?:STORAGE|CLIENT|TENANT|SUBSCRIPTION)_[A-Z0-9_]+|StorageConnectionString)\b[ \t=:]*[A-Za-z0-9+/_.\-=;]{8,128}'
+
+JUICY_GROUP_LABEL[gcp]="GCP service account"
+JUICY_GROUP_SEV[gcp]="INTERESTING"
+JUICY_GROUP_CAT[gcp]="CREDENTIAL_ACCESS"
+JUICY_GROUP_RE[gcp]='\b[0-9]{12}-[0-9a-z]{32}\.apps\.googleusercontent\.com\b|type\b[ \t]*:[ \t]*"?service_account"?'
+
+JUICY_GROUP_LABEL[smtp_creds]="SMTP/email credential assignment"
+JUICY_GROUP_SEV[smtp_creds]="POTENTIAL"
+JUICY_GROUP_CAT[smtp_creds]="CREDENTIAL_ACCESS"
+JUICY_GROUP_RE[smtp_creds]='\b(?:SMTP_PASSWORD|SMTP_USER(?:NAME)?|SMTP_HOST|MAIL_PASSWORD|MAIL_USERNAME|EMAIL_PASSWORD)\b[ \t=:]*\S{4,160}'
+
+JUICY_GROUP_LABEL[mssql_creds]="MSSQL/ODBC connection credential"
+JUICY_GROUP_SEV[mssql_creds]="POTENTIAL"
+JUICY_GROUP_CAT[mssql_creds]="CREDENTIAL_ACCESS"
+JUICY_GROUP_RE[mssql_creds]='\b(?:jdbc:)?sqlserver://\S{4,200}|(?:user|uid)\s*=\s*[^;&\s]{1,64};\s*(?:password|pwd)\s*=\s*[^;&\s]{1,64}\b'
+
+JUICY_GROUP_LABEL[snowflake]="Snowflake credential"
+JUICY_GROUP_SEV[snowflake]="POTENTIAL"
+JUICY_GROUP_CAT[snowflake]="CREDENTIAL_ACCESS"
+JUICY_GROUP_RE[snowflake]='\bSNOWFLAKE_(?:ACCOUNT|USER|PASSWORD|WAREHOUSE|DATABASE)\b[ \t=:]*\S{4,160}'
+
+JUICY_GROUP_LABEL[pwrsh_cmds]="PowerShell abuse command"
+JUICY_GROUP_SEV[pwrsh_cmds]="HIGH"
+JUICY_GROUP_CAT[pwrsh_cmds]="EXECUTION"
+JUICY_GROUP_RE[pwrsh_cmds]='(?i)\b(?:IEX|Invoke-Expression|DownloadString|DownloadData|Invoke-Mimikatz|ConvertFrom-SecureString)\b|\b(?:powershell|pwsh)\b[^\r\n]{0,40}\s+-enc[ =\t]|reg\s+save\s+(?:hklm|hku)\b|certutil[^\r\n]{0,40}-urlcache\b|\b(?:bitsadmin|schtasks)\s+/create\b|\bBypass-AMSI\b'
+
+JUICY_GROUP_LABEL[sys_paths]="Attack-surface path"
+JUICY_GROUP_SEV[sys_paths]="INTERESTING"
+JUICY_GROUP_CAT[sys_paths]="EXECUTION"
+JUICY_GROUP_RE[sys_paths]='\b(?:C:\\Users\\Public\\|C:\\Windows\\Temp\\|C:\\ProgramData\\|C:\\Users\\[^\\]+\\AppData\\Local\\Temp\\|/tmp/|/var/tmp/|/dev/shm/)[\x21-\x7e]{2,120}'
+
+JUICY_GROUP_LABEL[web_attacks]="Web attack payload"
+JUICY_GROUP_SEV[web_attacks]="HIGH"
+JUICY_GROUP_CAT[web_attacks]="INITIAL_ACCESS"
+JUICY_GROUP_RE[web_attacks]='(?i)\bUNION[[:space:]]+(?:ALL[[:space:]]+)?SELECT\b|(?:pg_)?sleep\([0-9]{1,3}\)|benchmark\([0-9]{1,6}[,]|\binformation_schema\b|\bINTO[[:space:]]+OUTFILE\b|\beval\([[:space:]]*(?:base64_|gzuncompress|str_rot13)|/etc/passwd|C:\\Windows\\system.ini'
+
+JUICY_GROUP_LABEL[cred_refs]="Credential in query/body"
+JUICY_GROUP_SEV[cred_refs]="HIGH"
+JUICY_GROUP_CAT[cred_refs]="CREDENTIAL_ACCESS"
+JUICY_GROUP_RE[cred_refs]='[?&](?:user|pass|pwd|token|apikey|api[_-]?key|password|access[_-]?key?)=[A-Za-z0-9%_\-+.]{4,96}|Authorization: Basic [A-Za-z0-9+/=]{8,200}'
+
+JUICY_GROUP_LABEL[ioc_refs]="Pivot indicator (URL/IP)"
+JUICY_GROUP_SEV[ioc_refs]="INTERESTING"
+JUICY_GROUP_CAT[ioc_refs]="RECONNAISSANCE"
+JUICY_GROUP_RE[ioc_refs]='\bhttps?://[A-Za-z0-9._\-]+(?::[0-9]{1,5})?(?:/[^\s"'"'"']{0,200})?\b'
+
+JUICY_GROUP_LABEL[ftp_commands]="FTP command session"
+JUICY_GROUP_SEV[ftp_commands]="INTERESTING"
+JUICY_GROUP_CAT[ftp_commands]="INITIAL_ACCESS"
+JUICY_GROUP_RE[ftp_commands]='^\s*(?:(?:USER|PASS|RETR|STOR|DELE|MKD|RMD|SITE|QUOTE|CWD|PWD|LIST|PORT|PASV|TYPE)\s+\S+)\s*$'
+
+JUICY_GROUP_LABEL[http_form]="HTTP form credential submission"
+JUICY_GROUP_SEV[http_form]="POTENTIAL"
+JUICY_GROUP_CAT[http_form]="CREDENTIAL_ACCESS"
+JUICY_GROUP_RE[http_form]='[?&](?:user(?:name)?|pass(?:word)?|token|apikey|api[_-]?key|email|login)[=][A-Za-z0-9%_\-+.]{4,96}'
+
+JUICY_GROUP_LABEL[smb_ntlmv2]="NTLMv2 crackable hash chain"
+JUICY_GROUP_SEV[smb_ntlmv2]="HIGH"
+JUICY_GROUP_CAT[smb_ntlmv2]="CREDENTIAL_ACCESS"
+JUICY_GROUP_RE[smb_ntlmv2]='\b[A-Za-z0-9._\-]+::[A-Za-z0-9._\-]+:[0-9a-fA-F]{0,32}:[0-9a-fA-F]{32}:[0-9a-fA-F]{32}:[0-9a-fA-F]{32}\b|NTLMv2[^[:cntrl:]]{0,40}(?:Response|Proof)'
+
 # Per-module extras (deep mode only)
 declare -A JUICY_MODULE_EXTRA
-JUICY_MODULE_EXTRA[pcap]="http_auth ntlmssp"
+JUICY_MODULE_EXTRA[pcap]="http_auth ntlmssp ftp_commands http_form smb_ntlmv2 ioc_refs"
 JUICY_MODULE_EXTRA[memory]="env_secrets cli_secrets"
 JUICY_MODULE_EXTRA[image]="stego_hints"
 JUICY_MODULE_EXTRA[audio]="stego_hints"
 JUICY_MODULE_EXTRA[video]="stego_hints"
-JUICY_MODULE_EXTRA[document]="macro_secrets"
+JUICY_MODULE_EXTRA[document]="macro_secrets web_attacks"
 JUICY_MODULE_EXTRA[database]=""
 JUICY_MODULE_EXTRA[disk]=""
 JUICY_MODULE_EXTRA[ntfs]=""
 JUICY_MODULE_EXTRA[linux]=""
 JUICY_MODULE_EXTRA[windows]=""
-JUICY_MODULE_EXTRA[executable]=""
+JUICY_MODULE_EXTRA[executable]="pwrsh_cmds sys_paths web_attacks"
 JUICY_MODULE_EXTRA[archive]=""
 
 JUICY_GROUP_LABEL[http_auth]="HTTP basic/bearer auth"
@@ -134,7 +199,7 @@ JUICY_GROUP_RE[macro_secrets]='\b(vbPassword|OpenTextFile|ReadLine|StrReverse|Ge
 
 # ─── Group Selection ────────────────────────────────────────────────────────
 JUICY_BASE_GROUPS="flags ssh_keys cloud_keys jwt_bearer secrets passwords connection_uris hashes"
-JUICY_DEEP_GROUPS="usernames query_creds emails certs webhooks_bots docker_auth"
+JUICY_DEEP_GROUPS="usernames query_creds emails certs webhooks_bots docker_auth azure gcp smtp_creds mssql_creds snowflake pwrsh_cmds sys_paths web_attacks cred_refs"
 
 _juicy_groups_for() {
   local module="$1"
@@ -162,7 +227,7 @@ _juicy_cache() {
   cap=$((JUICE_MAX_MB * 1024 * 1024))
 
   if (( sz > cap )); then
-    head -c "$cap" "$f" 2>/dev/null | timeout 20 sh -c 'strings -n 4 -a - && echo && strings -n 4 -a -el -' > "$cache" 2>/dev/null || true
+    head -c "$cap" "$f" 2>/dev/null | timeout 20 sh -c 'strings -n 4 -a && echo && strings -n 4 -a -el' > "$cache" 2>/dev/null || true
   else
     { timeout 20 strings -n 4 -a "$f" 2>/dev/null; timeout 20 strings -n 4 -a -el "$f" 2>/dev/null; } > "$cache" 2>/dev/null || true
   fi
@@ -252,10 +317,14 @@ _juicy_base64_flags() {
 
     dec=$(printf '%s' "$tok" | base64 -d 2>/dev/null | strings -a || true)
     [[ -n "$dec" ]] || continue
-    flag=$(printf '%s' "$dec" | grep -aoP "${JUICY_GROUP_RE[flags]}" 2>/dev/null | head -1 || true)
+    flag=$(printf '%s' "$dec" | grep -aoiPe "${JUICY_GROUP_RE[flags]}" 2>/dev/null | head -1 || true)
     [[ -n "$flag" ]] || continue
 
+    _juice_seen "$flag" b64 || continue
+
     ctx=$(_juicy_context_line "$cache" "$tok" 2>/dev/null || true)
+    local off
+    off=$(grep -aobF -m1 -- "$tok" "$f" 2>/dev/null | head -1 | cut -d: -f1)
     finding_detailed \
       "HIGH" "$CATEGORY_HIDDEN_DATA" \
       "Base64-encoded CTF flag in artifact" \
@@ -264,12 +333,64 @@ _juicy_base64_flags() {
       "HIGH" \
       --evidence "Matched: ${flag}" \
       --evidence "Encoded: ${tok}" \
+      ${off:+--evidence "Offset: 0x$(printf '%x' "$off")"} \
       ${ctx:+--evidence "Context: ${ctx}"} \
       --recommend "Decode and submit the flag; record the metadata field or byte offset where it surfaced" \
       --recommend "Scan the same field for further base64/hex-encoded values"
 
     JUICE_B64_HITS=$((JUICE_B64_HITS + 1))
     (( JUICE_B64_HITS >= 5 )) && break
+  done <<< "$toks"
+  return 0
+}
+
+# ─── ROT13 Pass ─────────────────────────────────────────────────────────────
+# pico-style flags arrive case-spun (cvpbPGS{...}). Brace-shaped tokens that
+# did NOT match a group in their raw form are ROT13-rotated once and re-checked.
+# Fires only on a fresh group hit, so plaintext flags are never double-reported.
+_juicy_rot13_flags() {
+  local f="$1" module="$2" cache="$3"
+  local toks tok dec flag groups g re
+  toks=$(grep -aoP '[A-Za-z][A-Za-z0-9_./+=-]*\{[A-Za-z0-9_./+=:,-]{4,30}\}' \
+    "$cache" 2>/dev/null \
+    | awk 'length($0) <= 300' | head -n 2000 | sort -u | head -n 40 || true)
+  [[ -n "$toks" ]] || return 0
+
+  local groups="flags secrets cred_refs"
+  while IFS= read -r tok; do
+    [[ -n "$tok" ]] || continue
+
+    dec=$(printf '%s' "$tok" | tr 'A-Za-z' 'N-ZA-Mn-za-m')
+    [[ "$dec" != "$tok" ]] || continue
+
+    flag=""
+    for g in $groups; do
+      re="${JUICY_GROUP_RE[$g]:-}"
+      [[ -n "$re" ]] || continue
+      flag=$(printf '%s' "$dec" | grep -aoiPe "$re" 2>/dev/null | head -1 || true)
+      [[ -n "$flag" ]] && break
+    done
+    [[ -n "$flag" ]] || continue
+
+    _juice_seen "$flag" rot13 || continue
+
+    local off
+    off=$(grep -aobF -m1 -- "$tok" "$f" 2>/dev/null | head -1 | cut -d: -f1)
+    finding_detailed \
+      "HIGH" "$CATEGORY_HIDDEN_DATA" \
+      "ROT13-encoded flag revealed by decode" \
+      "$f" \
+      "A brace-shaped token in this artifact decrypts via a single ROT13 rotation to a CTF flag pattern — a classic pico-style whole-word obfuscation used to slip past naive grep scans." \
+      "HIGH" \
+      --evidence "Matched: ${flag}" \
+      --evidence "Encoded: ${tok}" \
+      --evidence "Steps: rot13" \
+      ${off:+--evidence "Offset: 0x$(printf '%x' "$off")"} \
+      --recommend "Decode and submit the flag; record where it surfaced" \
+      --recommend "Check for ROT13 or Caesar variants of the same string elsewhere in the case"
+
+    _JUICE_ROT_HITS=$((_JUICE_ROT_HITS + 1))
+    (( _JUICE_ROT_HITS >= 3 )) && return 0
   done <<< "$toks"
   return 0
 }
@@ -296,7 +417,83 @@ _juicy_filename_scan() {
   esac
 }
 
+# ─── Encoded-Secret Decode Pass ─────────────────────────────────────────────
+# Chained decode resolver over b64/hex/URL-encoded candidates in the strings
+# cache. Only fires when the decoded text actually matches a juicy group —
+# never on the undecodable noise. Reports Decoded/Encoded/steps/offset evidence
+# with the source module attribution (pcap streams land here via payload files).
+_juicy_decode_pass() {
+  local f="$1" module="$2" cache="$3"
+  local toks tok decoded tmatch
+  toks=$(grep -aoP '(?<![A-Za-z0-9+/%=])[A-Za-z0-9+/]{24,}={0,2}(?![A-Za-z0-9+/=])|(?<![0-9a-fA-F])[0-9a-fA-F]{32,}(?![0-9a-fA-F]{1,4})' \
+    "$cache" 2>/dev/null \
+    | awk 'length($0) >= 24 && length($0) <= 400' | head -n 2000 | sort -u | head -n 60 || true)
+  [[ -n "$toks" ]] || return 0
+
+  local groups="flags passwords secrets cloud_keys jwt_bearer ssh_keys connection_uris hashes web_attacks cred_refs"
+  local g re lab sev match steps
+  _JUICE_DECODE_HITS=0
+
+  while IFS= read -r tok; do
+    [[ -n "$tok" ]] || continue
+    (( ${#tok} % 4 == 1 )) && continue
+
+    dec_run "$tok" 4 || continue
+    [[ -n "$DEC" ]] && [[ "$DEC" != "$tok" ]] || continue
+    decoded="$DEC"
+    steps="${DECODE_STEPS:-}"
+
+    local hit_group="" hit_sev="" hit_label="" hit_match=""
+    for g in $groups; do
+      re="${JUICY_GROUP_RE[$g]:-}"
+      [[ -n "$re" ]] || continue
+      if printf '%s' "$decoded" | grep -aqiPe "$re"; then
+        hit_group=$g; hit_sev="${JUICY_GROUP_SEV[$g]}"
+        hit_label="${JUICY_GROUP_LABEL[$g]}"
+        hit_match=$(printf '%s' "$decoded" | grep -aoiPe "$re" | head -1 || true)
+        break
+      fi
+    done
+    [[ -n "$hit_group" ]] || continue
+
+    _juice_seen "$hit_match" dec || continue
+
+    local off
+    off=$(grep -aobF -m1 -- "$tok" "$f" 2>/dev/null | head -1 | cut -d: -f1)
+
+    finding_detailed \
+      "$hit_sev" "$CATEGORY_HIDDEN_DATA" \
+      "Encoded ${hit_label} revealed by decode" \
+      "$f" \
+      "A '${hit_group}' pattern was obfuscated as ${steps} encoding in this artifact. Chained decode resolution recovered the plaintext — consistent with deliberate hiding of high-value material." \
+      "HIGH" \
+      --evidence "Pattern: ${hit_label} (module: ${module})" \
+      --evidence "Decoded: ${hit_match}" \
+      --evidence "Encoded: ${tok}" \
+      --evidence "Steps: ${steps}" \
+      ${off:+--evidence "Offset: 0x$(printf '%x' "$off")"} \
+      --recommend "Validate the recovered string; rotate it if it is a live credential" \
+      --recommend "Scan adjacent fields for further encoded values"
+
+    _JUICE_DECODE_HITS=$((_JUICE_DECODE_HITS + 1))
+    (( _JUICE_DECODE_HITS >= 8 )) && break
+  done <<< "$toks"
+  return 0
+}
+
 # ─── Engine Entry Point ─────────────────────────────────────────────────────
+# One-shot dedup shared across analyze_one subprocesses (a flag embedded in
+# 140 near-identical exporter blobs is reported exactly once). File-backed via
+# TMPROOT so child shells see the same reserved values. Returns 0 when the
+# value is new (caller reports), 1 when already reserved.
+_juice_seen() {
+  local seenf="${TMPROOT:-/tmp}/.juice_seen.tsv" k
+  printf -v k '%s\t%s' "$1" "$2"
+  grep -aqF -- "$k" "$seenf" 2>/dev/null && return 1
+  printf '%s\n' "$k" >> "$seenf" 2>/dev/null
+  return 0
+}
+
 juicy_scan() {
   local f="$1" module="${2:-generic}"
 
@@ -361,7 +558,14 @@ juicy_scan() {
   # Base64-encoded flags (e.g. EXIF License field holding an encoded flag)
   JUICE_B64_HITS=0
   _juicy_base64_flags "$f" "$module" "$cache"
+
+  # ROT13-obfuscated brace-shaped flags (cvpbPGS{...} → picoCTF{...})
+  _JUICE_ROT_HITS=0
+  _juicy_rot13_flags "$f" "$module" "$cache"
   b64hits=$JUICE_B64_HITS
+
+  # Chained decode pass (b64 -> hex -> URL) over all encoded-looking strings
+  _juicy_decode_pass "$f" "$module" "$cache"
 
   # Aggregated severity rules
   if (( high > 0 )) || (( b64hits > 0 )); then

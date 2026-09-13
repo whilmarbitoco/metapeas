@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 # MetaPEAS Rules — PCAP / Network Analysis
-# Condition thresholds for network-related findings
+# Threshold evaluation against the pcap playbook's context dump
+# ($TMPROOT/correlation/context_pcap.tsv, KEY<TAB>VALUE). context_num returns 0
+# for absent keys so rules bail harmlessly when a signal was never seen.
 
 RULE_DNS_TUNNELING() {
-  local avg_entropy="$1" unique_count="$2" avg_length="$3"
-  awk "BEGIN { exit ($avg_entropy > 3.5 && $unique_count > 100 && $avg_length > 30) ? 0 : 1 }"
+  local ctx="$1"
+  local ent u len
+  ent=$(context_num "$ctx" DNS_AVG_ENTROPY)
+  u=$(context_num "$ctx" DNS_UNIQUE_DOMAINS)
+  len=$(context_num "$ctx" DNS_AVG_LENGTH)
+  awk "BEGIN { exit ($ent > 3.5 && $u > 100 && $len > 30) ? 0 : 1 }"
 }
 RULE_DNS_TUNNELING_SEVERITY="POTENTIAL"
 RULE_DNS_TUNNELING_CATEGORY="NETWORK"
@@ -13,8 +19,11 @@ RULE_DNS_TUNNELING_ASSESSMENT="High-entropy, long DNS labels with many unique su
 RULE_DNS_TUNNELING_CONFIDENCE="MEDIUM"
 
 RULE_DNS_DGA() {
-  local nxcount="$1" unique_domains="$2"
-  (( nxcount > 50 && unique_domains > 200 ))
+  local ctx="$1"
+  local nx u
+  nx=$(context_num "$ctx" DNS_NXDOMAIN)
+  u=$(context_num "$ctx" DNS_UNIQUE_DOMAINS)
+  awk "BEGIN { exit ($nx > 50 && $u > 200) ? 0 : 1 }"
 }
 RULE_DNS_DGA_SEVERITY="POTENTIAL"
 RULE_DNS_DGA_CATEGORY="NETWORK"
@@ -23,8 +32,11 @@ RULE_DNS_DGA_ASSESSMENT="High NXDOMAIN rate with many unique domains."
 RULE_DNS_DGA_CONFIDENCE="MEDIUM"
 
 RULE_BEACONING() {
-  local jitter_pct="$1"
-  awk "BEGIN { exit ($jitter_pct < 20) ? 0 : 1 }"
+  local ctx="$1"
+  local targets minjitter
+  targets=$(context_num "$ctx" BEACON_TARGETS)
+  minjitter=$(context_num "$ctx" BEACON_MIN_JITTER)
+  awk "BEGIN { exit ($targets > 0 && $minjitter < 20) ? 0 : 1 }"
 }
 RULE_BEACONING_SEVERITY="POTENTIAL"
 RULE_BEACONING_CATEGORY="NETWORK"
@@ -33,7 +45,9 @@ RULE_BEACONING_ASSESSMENT="Periodic connections with regular intervals detected.
 RULE_BEACONING_CONFIDENCE="MEDIUM"
 
 RULE_CREDENTIAL_EXPOSURE() {
-  local count="$1"
+  local ctx="$1"
+  local count
+  count=$(context_num "$ctx" CRED_EXPOSURES)
   (( count > 0 ))
 }
 RULE_CREDENTIAL_EXPOSURE_SEVERITY="HIGH"
@@ -43,8 +57,11 @@ RULE_CREDENTIAL_EXPOSURE_ASSESSMENT="Cleartext or weakly protected credentials f
 RULE_CREDENTIAL_EXPOSURE_CONFIDENCE="HIGH"
 
 RULE_SMB_LATERAL() {
-  local exe_transfers="$1" share_accesses="$2"
-  (( exe_transfers > 0 || share_accesses > 5 ))
+  local ctx="$1"
+  local exe shares
+  exe=$(context_num "$ctx" SMB_EXE_TRANSFERS)
+  shares=$(context_num "$ctx" SMB_SHARE_HOSTS)
+  awk "BEGIN { exit ($exe > 0 || $shares > 5) ? 0 : 1 }"
 }
 RULE_SMB_LATERAL_SEVERITY="HIGH"
 RULE_SMB_LATERAL_CATEGORY="LATERAL"

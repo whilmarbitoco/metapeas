@@ -349,6 +349,7 @@ extract_and_recurse() {
       analyze_one "$f"
       CURRENT_DEPTH="$depth"
     done < <(find "$out" -type f -print0 2>/dev/null)
+    _persist_extracted "$out" "archive-$(basename "$archive" | sed 's/[^A-Za-z0-9._-]/_/g')"
   fi
 }
 

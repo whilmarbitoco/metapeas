@@ -15,6 +15,7 @@ source "$ROOT/lib/report.sh"
 source "$ROOT/lib/detect.sh"
 source "$ROOT/lib/juicy.sh"
 source "$ROOT/lib/mactimeline.sh"
+source "$ROOT/lib/anomaly.sh"
 
 # ─── Usage ──────────────────────────────────────────────────────────────────
 usage() {
@@ -70,7 +71,7 @@ while (($#)); do
     --deep)        MODE="deep"; shift ;;
     --json)        JSON=1; shift ;;
     --quiet)       QUIET=1; shift ;;
-    --output)      OUT="${2:-}"; [[ -n "$OUT" ]] || die "--output requires a directory"; shift 2 ;;
+    --output)      OUT="${2:-}"; [[ -n "$OUT" ]] || die "--output requires a directory"; OUT_GIVEN=1; export OUT_GIVEN; shift 2 ;;
     --max-depth)   MAX_DEPTH="${2:-}"; shift 2 ;;
     --max-size)    MAX_SIZE_MB="${2:-}"; shift 2 ;;
     --max-files)   MAX_FILES="${2:-}"; shift 2 ;;
@@ -99,6 +100,7 @@ init_runtime "$OUT" "$JSON"
 timeline_init
 rules_init
 correlate_init
+anomaly_init
 
 # ─── Banner ─────────────────────────────────────────────────────────────────
 banner "$VERSION"

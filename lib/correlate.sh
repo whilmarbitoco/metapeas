@@ -29,6 +29,21 @@ correlate_event_record() {
     >> "$dir/events.tsv"
 }
 
+# correlate_ts_epoch <epoch>: UTC 'YYYY-MM-DD HH:MM:SS' from an evidence epoch.
+correlate_ts_epoch() {
+  local epoch="${1:-}"
+  [[ "$epoch" =~ ^[0-9]+$ ]] || { echo "$epoch"; return; }
+  date -u -d "@$epoch" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "$epoch"
+}
+
+# Evidence-timestamp event record: chains must be anchored to real observation
+# times coming from the artifact, never to analysis wall-clock time. Modules
+# pass the epoch/time seen in the evidence (frame.time_epoch, NTFS filetime…).
+correlate_event_evidence() {
+  local epoch="$1" source="$2" event_type="$3" detail="$4" finding_id="${5:-}"
+  correlate_event_record "$(correlate_ts_epoch "$epoch")" "$source" "$event_type" "$detail" "$finding_id"
+}
+
 correlate_file_record() {
   local filepath="$1" hash="$2" timestamps="${3:-}" finding_id="${4:-}"
   local dir; dir=$(_corr_dir)
@@ -65,9 +80,15 @@ correlate_build_chains() {
   sort -t$'\t' -k1,1 "$events_file" > "$(_corr_dir)/events_sorted.tsv"
 
   while IFS=$'\t' read -r ts src etype detail fid; do
+    # Evidence-only chains: findings records are stamped at *analysis* time by
+    # finding_detailed, so they are excluded — chains must reflect real artifact
+    # timestamps (connections, downloads, executions) or they mislead the case.
+    [[ "$src" == "finding" ]] && continue
+
     # Convert timestamp to epoch for comparison
     local epoch
     epoch=$(date -d "$ts" +%s 2>/dev/null || true)
+    [[ -n "$epoch" ]] || continue
 
     if [[ -z "$chain_start" ]]; then
       # Start a new chain

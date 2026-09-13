@@ -200,4 +200,50 @@ else
   SKIP_COUNT=$((SKIP_COUNT + 1))
 fi
 
+# ─── Test 53: HTTP POST credential extraction ───────────────────────────────
+mkdir -p "$TMP/pcap"
+create_test_pcap_http_post "$TMP/pcap/http_post.pcap"
+output=$("$ROOT/metapeas" --no-color "$TMP/pcap/http_post.pcap" 2>&1)
+exit_code=$?
+assert_exit_code 0 $exit_code "HTTP POST pcap runs without error"
+assert_contains "$output" "HTTP requests" "HTTP transaction identified"
+assert_contains "$output" "Credentials submitted in POST body" "POST body credentials flagged"
+assert_contains "$output" "flag{hunter2_post}" "Plaintext flag in POST body surfaced"
+
+# ─── Test 54: DNS label + TXT exfiltration decode ───────────────────────────
+create_test_pcap_dns_exfil "$TMP/pcap/dns_exfil.pcap"
+output=$("$ROOT/metapeas" --no-color "$TMP/pcap/dns_exfil.pcap" 2>&1)
+exit_code=$?
+assert_exit_code 0 $exit_code "DNS exfil pcap runs without error"
+assert_contains "$output" "DNS query label decodes to sensitive material" "DNS label exfiltration flagged"
+assert_contains "$output" "Decode chain: b64" "DNS label decode chain reported"
+assert_contains "$output" "DNS TXT record decodes to sensitive material" "DNS TXT exfiltration flagged"
+assert_contains "$output" "Encoded CTF flag revealed by decode" "Juicy decode pass fires on DNS label"
+assert_contains "$output" "flag{label_exfilx}" "DNS label plaintext surfaced"
+assert_contains "$output" "flag{txt_exfil}" "DNS TXT plaintext surfaced"
+
+# ─── Test 55: SMTP AUTH LOGIN cleartext credentials ─────────────────────────
+create_test_pcap_smtp_auth "$TMP/pcap/smtp.pcap"
+output=$("$ROOT/metapeas" --no-color "$TMP/pcap/smtp.pcap" 2>&1)
+exit_code=$?
+assert_exit_code 0 $exit_code "SMTP pcap runs without error"
+assert_contains "$output" "SMTP AUTH LOGIN credentials in cleartext" "SMTP AUTH LOGIN credentials flagged"
+assert_contains "$output" "alice" "SMTP username recovered"
+assert_contains "$output" "hunter2smtp" "SMTP password recovered"
+
+# ─── Test 56: SYN scan via burst_top population gating ──────────────────────
+create_test_pcap_synscan "$TMP/pcap/synscan.pcap"
+output=$("$ROOT/metapeas" --no-color --quiet "$TMP/pcap/synscan.pcap" 2>&1)
+exit_code=$?
+assert_exit_code 0 $exit_code "SYN scan pcap runs without error"
+assert_contains "$output" "SYN scan reconnaissance" "SYN scanner flagged by burst_top"
+assert_contains "$output" "10.0.0.5" "Scanning source identified"
+
+# ─── Test 57: Periodic beacon via periodic reducer ──────────────────────────
+create_test_pcap_beacon "$TMP/pcap/beacon.pcap"
+output=$("$ROOT/metapeas" --no-color --quiet "$TMP/pcap/beacon.pcap" 2>&1)
+exit_code=$?
+assert_exit_code 0 $exit_code "Beacon pcap runs without error"
+assert_contains "$output" "Periodic network beaconing detected" "Beaconing flagged by periodic reducer"
+
 test_suite_end

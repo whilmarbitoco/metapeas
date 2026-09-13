@@ -157,6 +157,10 @@ create_test_wav() {
 
 create_test_pcap() {
   local out="$1"
+  if _scapy_available; then
+    create_test_pcap_http_get "$out"
+    return 0
+  fi
   if command -v text2pcap >/dev/null 2>&1; then
     local payload
     payload=$(mktemp)
@@ -172,6 +176,180 @@ create_test_pcap() {
   printf '\x00\x1c\x00\x01\x00\x00\x40\x06\x00\x00\xc0\xa8\x01\x01\xc0\xa8' >> "$out"
   printf '\x01\x02\xcc\x65\x00\x50\x00\x00\x00\x00\x00\x00\x00\x00\x50\x02' >> "$out"
   printf '\x20\x00\x00\x00\x00\x00' >> "$out"
+}
+
+# ─── PCAP Forensics Fixtures (scapy) ────────────────────────────────────────
+
+_scapy_available() {
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 -c 'import scapy.all' >/dev/null 2>&1
+}
+
+# Real HTTP GET pcap (handshake + request) — the smoke-test default fixture.
+create_test_pcap_http_get() {
+  local out="$1"
+  python3 - "$out" <<'PY'
+import sys
+from scapy.all import *
+import logging
+logging.getLogger("scapy").setLevel(logging.ERROR)
+conf.verb = 0
+out = sys.argv[1]
+base = 1700000000
+def h(src, dst, sp, dp, flags, load=b"", seq=1000, ack=1000):
+    p = Ether(dst="46:77:88:99:aa:bb", src="02:11:22:33:44:55")/IP(src=src, dst=dst)/TCP(sport=sp, dport=dp, flags=flags, seq=seq, ack=ack)
+    return p / load if load else p
+req = b"GET / HTTP/1.1\r\nHost: example.com\r\npassword=secret123\r\n\r\n"
+p0 = h("192.168.1.10", "192.168.1.1", 52341, 80, "S");                    p0.time = base
+p1 = h("192.168.1.1", "192.168.1.10", 80, 52341, "SA", seq=2000, ack=1001); p1.time = base + 1
+p2 = h("192.168.1.10", "192.168.1.1", 52341, 80, "A", seq=1001, ack=2001);  p2.time = base + 2
+p3 = h("192.168.1.10", "192.168.1.1", 52341, 80, "PA", load=req, seq=1001, ack=2001); p3.time = base + 3
+pkts = [p0, p1, p2, p3]
+wrpcap(out, pkts)
+PY
+}
+
+# HTTP POST with credential pairs + base64-encoded flag in the body.
+create_test_pcap_http_post() {
+  local out="$1"
+  python3 - "$out" <<'PY'
+import sys, base64
+from scapy.all import *
+import logging
+logging.getLogger("scapy").setLevel(logging.ERROR)
+conf.verb = 0
+out = sys.argv[1]
+base = 1700000000
+body = ("user=admin&pass=flag{hunter2_post}&token="
+        + base64.b64encode(b"flag{post_b64}").decode())
+req = ("POST /login HTTP/1.1\r\nHost: intranet.example\r\n"
+       "User-Agent: Python-requests/2.31\r\n"
+       "Content-Type: application/x-www-form-urlencoded\r\n"
+       "Content-Length: %d\r\n\r\n%s" % (len(body), body)).encode()
+def h(src, dst, sp, dp, flags, load=b"", seq=1000, ack=1000):
+    p = Ether(dst="46:77:88:99:aa:bb", src="02:11:22:33:44:55")/IP(src=src, dst=dst)/TCP(sport=sp, dport=dp, flags=flags, seq=seq, ack=ack)
+    return p / load if load else p
+p0 = h("192.168.1.10", "192.168.1.1", 52345, 80, "S");                   p0.time = base
+p1 = h("192.168.1.1", "192.168.1.10", 80, 52345, "SA", seq=3000, ack=1001); p1.time = base + 1
+p2 = h("192.168.1.10", "192.168.1.1", 52345, 80, "A", seq=1001, ack=3001);  p2.time = base + 2
+p3 = h("192.168.1.10", "192.168.1.1", 52345, 80, "PA", load=req, seq=1001, ack=3001); p3.time = base + 3
+wrpcap(out, [p0, p1, p2, p3])
+PY
+}
+
+# DNS exfiltration: b64-encoded flag hiding in a query label + TXT answer.
+create_test_pcap_dns_exfil() {
+  local out="$1"
+  python3 - "$out" <<'PY'
+import sys, base64
+from scapy.all import *
+import logging
+logging.getLogger("scapy").setLevel(logging.ERROR)
+conf.verb = 0
+out = sys.argv[1]
+base = 1700000000
+label = base64.b64encode(b"flag{label_exfilx}").decode()
+qname = label + ".exfil.test"
+q = Ether(dst="46:77:88:99:aa:bb", src="02:11:22:33:44:55")/IP(src="10.0.0.7", dst="8.8.8.8")/UDP(sport=12345, dport=53)/DNS(
+    id=0x1234, qd=DNSQR(qname=qname, qtype="TXT"))
+q.time = base
+txt = base64.b64encode(b"flag{txt_exfil}").decode()
+r = Ether(dst="46:77:88:99:aa:bb", src="02:11:22:33:44:55")/IP(src="8.8.8.8", dst="10.0.0.7")/UDP(sport=53, dport=12345)/DNS(
+    id=0x1234, qr=1, qd=DNSQR(qname=qname, qtype="TXT"),
+    an=DNSRR(rrname=qname, type="TXT", rdata=txt))
+r.time = base + 1
+wrpcap(out, [q, r])
+PY
+}
+
+# SMTP AUTH LOGIN with base64 username/password payloads after a 334 exchange.
+create_test_pcap_smtp_auth() {
+  local out="$1"
+  python3 - "$out" <<'PY'
+import sys, base64
+from scapy.all import *
+import logging
+logging.getLogger("scapy").setLevel(logging.ERROR)
+conf.verb = 0
+out = sys.argv[1]
+base = 1700000000
+client, server, sp = "192.168.1.20", "192.168.1.30", 34567
+def tcp_pkt(src, dst, dp, load, flags="PA"):
+    p = Ether(dst="46:77:88:99:aa:bb", src="02:11:22:33:44:55")/IP(src=src, dst=dst)/TCP(sport=sp, dport=dp, flags=flags, seq=1000, ack=1000)/Raw(load=load)
+    return p
+pkts = []
+rows = [
+    (client, b"EHLO relay.local\r\n"),
+    (client, b"AUTH LOGIN\r\n"),
+    (server, b"334 VXNlcm5hbWU6\r\n"),
+    (client, base64.b64encode(b"alice") + b"\r\n"),
+    (server, b"334 UGFzc3dvcmQ6\r\n"),
+    (client, base64.b64encode(b"hunter2smtp") + b"\r\n"),
+]
+for i, (src, load) in enumerate(rows):
+    p = tcp_pkt(src, server, 25, load)
+    p.time = base + i
+    pkts.append(p)
+wrpcap(out, pkts)
+PY
+}
+
+# SYN scan reconnaissance: one attacker sweeping many dst:port targets with
+# background hosts doing a few connections each (population baseline).
+create_test_pcap_synscan() {
+  local out="$1"
+  python3 - "$out" <<'PY'
+import sys
+from scapy.all import *
+import logging
+logging.getLogger("scapy").setLevel(logging.ERROR)
+conf.verb = 0
+out = sys.argv[1]
+base = 1700000000
+pkts = []
+t = base
+def syn(src, dst, dport, sp):
+    global t
+    p = Ether(dst="46:77:88:99:aa:bb", src="02:11:22:33:44:55")/IP(src=src, dst=dst)/TCP(sport=sp, dport=dport, flags="S")
+    p.time = t
+    t += 0.4
+    return p
+# attacker: 30 probes to distinct targets/ports
+for i in range(30):
+    pkts.append(syn("10.0.0.5", "192.168.%d.%d" % ((i % 6) + 1, (i % 3) + 10),
+                    1 + ((i * 37) % 1000), 40000 + i))
+# background: 4 hosts, 2-3 connects each
+for j in range(4):
+    for k in range(2 + (j % 2)):
+        pkts.append(syn("10.0.0.%d" % (j + 20), "192.168.0.1",
+                        22 if k == 0 else 80, 3000 + j * 100 + k))
+wrpcap(out, pkts)
+PY
+}
+
+# Periodic beaconing: host connects to the same dst:port every 30s.
+create_test_pcap_beacon() {
+  local out="$1"
+  python3 - "$out" <<'PY'
+import sys
+from scapy.all import *
+import logging
+logging.getLogger("scapy").setLevel(logging.ERROR)
+conf.verb = 0
+out = sys.argv[1]
+base = 1700000000
+pkts = []
+for i in range(8):
+    p = Ether(dst="46:77:88:99:aa:bb", src="02:11:22:33:44:55")/IP(src="10.0.0.9", dst="203.0.113.77")/TCP(sport=41000 + i, dport=4444, flags="S")
+    p.time = base + i * 30
+    pkts.append(p)
+# background chit-chat (few connects, must not fire)
+for i in range(3):
+    p = Ether(dst="46:77:88:99:aa:bb", src="02:11:22:33:44:55")/IP(src="10.0.0.11", dst="10.0.0.1")/TCP(sport=50000 + i, dport=80, flags="S")
+    p.time = base + i * 5
+    pkts.append(p)
+wrpcap(out, pkts)
+PY
 }
 
 create_test_ext4() {

@@ -9,6 +9,7 @@ declare -A RULE_CATEGORY
 declare -A RULE_TITLE
 declare -A RULE_ASSESSMENT
 declare -A RULE_CONFIDENCE
+declare -A RULE_MODULE
 RULE_NAMES=()
 
 # ─── Load Rules ─────────────────────────────────────────────────────────────
@@ -21,6 +22,12 @@ load_rules() {
   _saved_functions=$(declare -F | awk '{print $3}' | sort)
 
   source "$rule_file" 2>/dev/null || return 1
+
+  # The rule file's module = its basename (disk.rules → module "disk"). Only the
+  # module's own rules are evaluated against its context file, so per-file rules
+  # with positional-arg signatures never collide with other modules' contexts.
+  local module
+  module=$(basename "$rule_file"); module="${module%.rules}"
 
   # Discover new functions that match RULE_* pattern
   local new_functions
@@ -37,6 +44,7 @@ load_rules() {
       done
       (( _dup )) && continue
       RULE_NAMES+=("$rule_name")
+      RULE_MODULE["$rule_name"]="$module"
       # Load metadata from variables set by the rule file
       local meta_prefix="${rule_name}" value
       value="${meta_prefix}_SEVERITY";          RULE_SEVERITY["$rule_name"]="${!value:-POTENTIAL}"
@@ -61,11 +69,16 @@ rule_evaluate() {
 }
 
 # ─── Evaluate All Loaded Rules ──────────────────────────────────────────────
+# <context_file> is the module's KEY<TAB>VALUE context dump; <module> restricts
+# evaluation to that module's own rules (context-aware rule files opt in by
+# naming their file after the module, e.g. rules/pcap.rules). Legacy rules that
+# expect positional file/count arguments are never touched with a context file.
 rule_evaluate_all() {
-  local context_file="$1"
+  local context_file="$1" module="${2:-}"
   [[ -f "$context_file" ]] || return
 
   for rule_name in "${RULE_NAMES[@]}"; do
+    [[ -n "$module" ]] && [[ "${RULE_MODULE[$rule_name]-}" != "$module" ]] && continue
     if rule_evaluate "$rule_name" "$context_file"; then
       local sev="${RULE_SEVERITY[$rule_name]}"
       local cat="${RULE_CATEGORY[$rule_name]}"
@@ -82,6 +95,21 @@ rule_evaluate_all() {
 
 # ─── Condition Helpers ──────────────────────────────────────────────────────
 # These can be used in rule files for common condition checks
+
+# context_read <ctx-file> <KEY>: value for KEY written by a playbook context
+# dump (tab-separated KEY<TAB>VALUE). Empty when absent.
+context_read() {
+  local ctx="$1" key="$2"
+  awk -F'\t' -v k="$key" '$1 == k { print $2 }' "$ctx" 2>/dev/null | head -1
+}
+
+# context_num <ctx-file> <KEY>: numeric value, 0 when absent/non-numeric.
+context_num() {
+  local v
+  v=$(context_read "$1" "$2")
+  [[ "$v" =~ ^-?[0-9]+(\.[0-9]+)?$ ]] || v=0
+  printf '%s' "$v"
+}
 
 condition_file_size_gt() {
   local file="$1" threshold="$2"

@@ -224,6 +224,17 @@ _playbook_dispatch() {
   if declare -F juicy_scan >/dev/null 2>&1; then
     juicy_scan "$target" "$type"
   fi
+
+  # Rule engine: playbooks dump a module context file (KEY<TAB>VALUE) and the
+  # module's own loaded rules evaluate thresholds against those evidence
+  # statistics. Rules scoped to other modules (disk/executable/…) never run
+  # against this context, so positional-arg rules stay untouched.
+  if declare -F rule_evaluate_all >/dev/null 2>&1; then
+    local ctx="$TMPROOT/correlation/context_${type}.tsv"
+    if [[ -s "$ctx" ]]; then
+      rule_evaluate_all "$ctx" "$type"
+    fi
+  fi
 }
 
 # ─── Recursive Analysis Entry ───────────────────────────────────────────────
