@@ -5,8 +5,23 @@
 # ─── Playbook Header ────────────────────────────────────────────────────────
 playbook_header() {
   local name="$1"
+  _PBFACTS_SHOWN=0
   (( QUIET )) && return
   section "$name"
+}
+
+# ─── Quick-mode EXAMINE facts pane ──────────────────────────────────────────
+# Renders compact filesystem facts even in quick mode (playbook_output is
+# suppressed there). The "EXAMINE — quick facts" header is emitted once per
+# playbook, on the first fact.
+playbook_facts() {
+  local label="$1" value="$2"
+  (( QUIET )) && return
+  if (( ! _PBFACTS_SHOWN )); then
+    info "EXAMINE — quick facts"
+    _PBFACTS_SHOWN=1
+  fi
+  log_value "$label" "$value"
 }
 
 # ─── Tool Requirement Check ────────────────────────────────────────────────
@@ -144,9 +159,9 @@ parse_fdisk_output() {
 
 parse_sgdisk_partitions() {
   local output="$1"
-  printf '%s\n' "$output" | grep -E '^[0-9]' | awk '{
-    printf "%s\t%s\t%s\t%s\t%s\n", $1, $2, $3, $4, $5
-  }'
+  printf '%s\n' "$output" | grep -E '[0-9]' |
+    sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]\+/\t/g' |
+    awk -F'\t' '/^[0-9]/ && $2 ~ /^[0-9]+$/ { printf "%s\t%s\t%s\t%s\t%s\n", $1, $2, $3, $4, $5 }'
 }
 
 # ─── NTFS Helpers ───────────────────────────────────────────────────────────

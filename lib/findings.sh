@@ -203,7 +203,7 @@ _category_label() {
 _finding_what() {
   local title="$1" target="$2"
   local t
-  t=$(printf '%s %s' "$title" "$target" | tr '[:upper:]' '[:lower:]')
+  t=$(printf '%s' "$title" | tr '[:upper:]' '[:lower:]')
   case "$t" in
     *ssh*|*rsa*|*dsa*|*ecdsa*|*ed25519*|*pgp*|"*private key*"|*pubkey*)
       echo "Asymmetric private key material. Whoever holds it can authenticate exactly as the original identity, with no further proof." ;;
@@ -234,7 +234,7 @@ _finding_what() {
 _finding_why() {
   local title="$1" category="$2" target="$3"
   local t res=""
-  t=$(printf '%s %s' "$title" "$target" | tr '[:upper:]' '[:lower:]')
+  t=$(printf '%s' "$title" | tr '[:upper:]' '[:lower:]')
   case "$t" in
     *ssh*|*rsa*|*dsa*|*ecdsa*|*ed25519*|*pgp*|"*private key*")
       res="A captured private key is a confirmed credential: it grants the same access as its owner, is routinely reused across lab and production environments, and enables silent persistence and lateral movement long after the original intrusion is cleaned up. Hash it and test it against the environment (and a key-exposure feed)." ;;

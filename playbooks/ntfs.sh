@@ -12,6 +12,9 @@ playbook_ntfs() {
 
   playbook_header "NTFS EXAMINATION"
 
+  # ─── Quick Facts ───────────────────────────────────────────────────────
+  _ntfs_examine_facts "$f"
+
   # ─── MFT Analysis ─────────────────────────────────────────────────────
   _ntfs_check_mft "$f" "$work"
 
@@ -29,6 +32,26 @@ playbook_ntfs() {
 
   # ─── Deleted Executables ──────────────────────────────────────────────
   _ntfs_check_deleted_executables "$f" "$work"
+}
+
+# ─── Quick-mode EXAMINE facts ───────────────────────────────────────────────
+_ntfs_examine_facts() {
+  local f="$1"
+
+  local vol_type="" volume="" serial="" cluster=""
+  if cmd_exists fsstat; then
+    local fs_out
+    fs_out=$(fsstat "$f" 2>/dev/null | head -40)
+    vol_type=$(printf '%s\n' "$fs_out" | grep -i 'File System Type' | head -1 | sed 's/.*: *//')
+    volume=$(printf '%s\n' "$fs_out" | grep -i 'Volume Name' | head -1 | sed 's/.*: *//')
+    serial=$(printf '%s\n' "$fs_out" | grep -iE 'Volume Serial|Volume ID' | head -1 | sed 's/.*: *//')
+    cluster=$(printf '%s\n' "$fs_out" | grep -i 'Cluster Size' | head -1 | sed 's/.*: *//')
+  fi
+
+  [[ -n "$vol_type" ]] && playbook_facts "Filesystem" "$vol_type"
+  [[ -n "$volume" ]] && playbook_facts "Volume name" "$volume"
+  [[ -n "$serial" ]] && playbook_facts "Volume serial" "$serial"
+  [[ -n "$cluster" ]] && playbook_facts "Cluster size" "$cluster"
 }
 
 # ─── MFT Analysis ───────────────────────────────────────────────────────────

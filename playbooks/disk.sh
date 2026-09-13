@@ -126,10 +126,10 @@ _disk_check_partitions() {
   elif playbook_require fdisk "Partition enumeration"; then
     local fdisk_out
     fdisk_out=$(fdisk -l "$f" 2>/dev/null)
-    if printf '%s' "$fdisk_out" | grep -q 'GPT\|DOS\|MBR'; then
+    if printf '%s' "$fdisk_out" | grep -qi 'GPT'; then
       local scheme="unknown"
-      printf '%s' "$fdisk_out" | grep -q 'GPT' && scheme="GPT"
-      printf '%s' "$fdisk_out" | grep -q 'DOS\|MBR' && scheme="MBR"
+      printf '%s' "$fdisk_out" | grep -qi 'GPT' && scheme="GPT"
+      printf '%s' "$fdisk_out" | grep -qi 'DOS\|MBR' && scheme="MBR"
       log_value "Scheme" "$scheme"
       parse_fdisk_output "$fdisk_out" > "$partition_info"
     fi
@@ -153,7 +153,10 @@ _disk_check_overlapping() {
 
   # Simple overlap detection: check if any partition start falls within another
   while IFS=$'\t' read -r _ start1 end1 _ _; do
+    [[ "$start1" =~ ^[0-9]+$ ]] || continue
+    [[ "$end1" =~ ^[0-9]+$ ]] || continue
     while IFS=$'\t' read -r _ start2 end2 _ _; do
+      [[ "$start2" =~ ^[0-9]+$ ]] || continue
       [[ "$start1" == "$start2" ]] && continue
       if (( start2 > start1 && start2 < end1 )); then
         finding_detailed \
@@ -397,21 +400,49 @@ _disk_check_unallocated() {
 _disk_dispatch_filesystem() {
   local f="$1" work="$2"
 
-  # Detect NTFS and dispatch to NTFS playbook
+  # Whole-image detection (raw filesystem images without a partition table)
   if cmd_exists fsstat; then
     local fs_out
     fs_out=$(fsstat "$f" 2>/dev/null | head -20)
 
     if printf '%s' "$fs_out" | grep -qi 'NTFS'; then
-      log "    %sDispatching to NTFS analysis...%s" "$C" "$RESET"
+      log "    ${C}Dispatching to NTFS analysis...${RESET}"
       if [[ -f "$ROOT/playbooks/ntfs.sh" ]]; then
         source "$ROOT/playbooks/ntfs.sh"
         playbook_ntfs "$f" "$work"
       fi
     elif printf '%s' "$fs_out" | grep -qi 'FAT'; then
-      log "    %sDispatching to FAT analysis...%s" "$C" "$RESET"
+      log "    ${C}Dispatching to FAT analysis...${RESET}"
       _disk_fat_analysis "$f" "$work"
+    elif printf '%s' "$fs_out" | grep -qi 'EXT4\|EXT3\|EXT2'; then
+      log "    ${C}Dispatching to EXT/Linux analysis...${RESET}"
+      if [[ -f "$ROOT/playbooks/ext.sh" ]]; then
+        source "$ROOT/playbooks/ext.sh"
+        playbook_ext "$f" "$work" "$(_disk_first_partition_sector "$work")"
+      fi
     fi
+  fi
+
+  # Per-partition dispatch for partitioned images (whole-image fsstat fails
+  # on a partition table). Delivers EXT analysis at each partition offset.
+  if [[ -s "$work/partitions.tsv" ]] && cmd_exists fsstat && [[ -f "$ROOT/playbooks/ext.sh" ]]; then
+    local num ptype sec
+    local pindex=0
+    local -A dispatched=()
+    while IFS=$'\t' read -r num _ _ _ _; do
+      ((pindex++))
+      sec=$(sed -n "${pindex}p" "$work/partitions.tsv" | cut -f2)
+      [[ "$sec" =~ ^[0-9]+$ ]] || continue
+      (( sec == 0 )) && continue
+      [[ -n "${dispatched[$sec]:-}" ]] && continue
+      ptype=$(fsstat -o "$sec" "$f" 2>/dev/null | grep -Eio 'Ext[234]' | head -1)
+      if [[ -n "$ptype" ]]; then
+        dispatched[$sec]=1
+        log "    ${C}Dispatching to EXT/Linux analysis (partition @ sector $sec)...${RESET}"
+        source "$ROOT/playbooks/ext.sh"
+        playbook_ext "$f" "$work" "$sec" "$pindex"
+      fi
+    done < "$work/partitions.tsv"
   fi
 }
 
