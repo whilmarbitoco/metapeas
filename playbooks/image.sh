@@ -17,6 +17,12 @@ playbook_image() {
   # ─── Structure Integrity ──────────────────────────────────────────────────
   _image_check_structure "$f" "$work"
 
+  # ─── JPEG EXIF Thumbnail Analysis ─────────────────────────────────────────
+  _image_check_jpeg_thumbnail "$f" "$work"
+
+  # ─── GIF Frame Analysis ──────────────────────────────────────────────────
+  _image_check_gif_frames "$f" "$work"
+
   # ─── Embedded Data (binwalk) ──────────────────────────────────────────────
   _image_check_binwalk "$f" "$work"
 
@@ -26,6 +32,342 @@ playbook_image() {
   # ─── Steganography Checks ─────────────────────────────────────────────────
   _image_check_stego "$f" "$work"
 }
+
+# ─── JPEG EXIF Thumbnail Analysis ──────────────────────────────────────────
+# JPEG EXIF thumbnail (embedded preview image) can contain hidden data or
+# differ from the main image — evidence of editing/steganography.
+_image_check_jpeg_thumbnail() {
+  local f="$1" work="$2"
+
+  [[ "${f,,}" != *.jpg && "${f,,}" != *.jpeg ]] && return
+  [[ "$(file_magic "$f")" != "JPEG" ]] && return
+  [[ "$MODE" == "quick" ]] && return
+
+  report_check_header "JPEG EXIF thumbnail analysis"
+
+  if ! cmd_exists xxd; then
+    warn "xxd not available — JPEG thumbnail check skipped"
+    return
+  fi
+
+  # EXIF orientation: JPEG files start with SOI (FF D8), then usually
+  # APP1 (FF E1) segment containing "Exif\0\0" followed by TIFF header.
+  # Thumbnails are stored in IFD0 ExifOffset IFD as a SubIFD thumbnail entry.
+  #
+  # We do a lightweight detection: find all APP1 segments, check if any
+  # contain "Exif" marker, and report thumbnail presence heuristics:
+  # - Small JPEG-like data inside the EXIF blob (thumbnail is a mini JPEG)
+  # - Exif IFD entries referencing thumbnail offsets
+
+  local hexdump
+  hexdump=$(xxd -p "$f" | tr -d '\n')
+
+  # Find APP1 marker (FF E1) occurrences — EXIF lives in APP1
+  local app1_offsets=()
+  local pos=0
+  while true; do
+    local idx
+    idx=$(printf '%s' "$hexdump" | grep -ob 'ffe1' | head -1 | cut -d: -f1)
+    [[ -z "$idx" ]] && break
+    app1_offsets+=($(( idx / 2 )))
+    # Move past this APP1: skip 2 bytes (FF E1) + 2 bytes length + data
+    local app1_len_hex="${hexdump:idx+4:4}"
+    local app1_len=$(( 16#${app1_len_hex} ))
+    local skip=$(( 4 + app1_len ))
+    local remaining=$(( ${#hexdump} - idx - skip ))
+    [[ $remaining -le 0 ]] && break
+    hexdump="${hexdump:idx+skip}"
+    pos=$(( pos + idx + skip ))
+  done
+
+  local app1_count=${#app1_offsets[@]}
+  log_value "APP1/EXIF segments" "$app1_count"
+
+  if (( app1_count == 0 )); then
+    check_result_none "JPEG EXIF thumbnail"
+    return
+  fi
+
+  # Check if APP1 segments contain Exif identifier
+  local hex_full
+  hex_full=$(xxd -p "$f" | tr -d '\n')
+  local exif_marker_count
+  exif_marker_count=$(printf '%s' "$hex_full" | grep -ob '457869660000' | wc -l)  # "Exif\0\0"
+  log_value "EXIF identifier found" "$exif_marker_count time(s)"
+
+  # Look for embedded JPEG thumbnail inside EXIF: a thumbnail in EXIF is
+  # often stored as a compressed JPEG (starts with FF D8 FF) within the
+  # EXIF blob data region. Flag if we see FF D8 FF inside or right after
+  # the EXIF segment region.
+  local thumb_candidates=()
+  local search_hex="$hex_full"
+  local s_pos=0
+  while true; do
+    local thumb_idx
+    thumb_idx=$(printf '%s' "$search_hex" | grep -ob 'ffd8ff' | head -1 | cut -d: -f1)
+    [[ -z "$thumb_idx" ]] && break
+    thumb_candidates+=($(( s_pos + thumb_idx / 2 )))
+    local skip=$(( (thumb_idx / 2) + 2 ))
+    search_hex="${search_hex:skip}"
+    s_pos=$(( s_pos + skip ))
+  done
+
+  # Filter: a JPEG thumbnail inside EXIF is typically between
+  # the EXIF start and 100KB into the file. Flag candidates in that range.
+  local thumb_in_exif=0
+  for off in "${thumb_candidates[@]}"; do
+    if (( off > 100 && off < 102400 )); then
+      (( thumb_in_exif++ ))
+    fi
+  done
+
+  if (( thumb_in_exif > 0 )); then
+    log_value "Potential embedded thumbnail(s)" "$thumb_in_exif (offset within EXIF region)"
+
+    local thumb_evidence=""
+    for off in "${thumb_candidates[@]}"; do
+      (( off > 100 && off < 102400 )) || continue
+      thumb_evidence+="  Candidate at offset $off bytes"$'\n'
+    done
+
+    finding_detailed \
+      "INTERESTING" \
+      "$CATEGORY_HIDDEN_DATA" \
+      "Potential EXIF thumbnail or embedded JPEG in metadata" \
+      "$f" \
+      "$thumb_in_exif JPEG-like signature(s) found within the EXIF metadata region (typically offsets 100-102400). EXIF thumbnails are miniature JPEG previews, but they can also be used to hide data. A thumbnail that differs from the main image or contains appended data is suspicious." \
+      "LOW" \
+      --evidence "$thumb_evidence" \
+      --recommend "Extract the candidate region with dd and analyze with the image forensics playbook" \
+      --recommend "Compare thumbnail dimensions/content against main image" \
+      --recommend "Check if EXIF thumbnail has appended data (data after its EOI marker)"
+  else
+    log_dim "  No clear EXIF thumbnail signature detected in metadata region"
+    check_result_none "JPEG EXIF thumbnail"
+  fi
+
+  # Flag file modification time vs image capture time if both available
+  # (basic consistency check — detailed requires exiftool Metapeas already
+  #  extracts metadata via _image_check_metadata which uses exiftool)
+  if [[ -n "$(command -v stat 2>/dev/null)" ]]; then
+    local file_mtime
+    file_mtime=$(stat -c '%Y' "$f" 2>/dev/null || echo 0)
+    if (( file_mtime > 0 )); then
+      local file_mtime_human
+      file_mtime_human=$(date -d "@$file_mtime" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "epoch $file_mtime")
+      log_value "File modified" "$file_mtime_human"
+    fi
+  fi
+}
+
+
+# ─── GIF Frame Analysis ─────────────────────────────────────────────────
+_image_check_gif_frames() {
+  local f="$1" work="$2"
+
+  [[ "${f,,}" != *.gif ]] && return
+  [[ "$(file_magic "$f")" != "GIF" ]] && return
+  [[ "$MODE" == "quick" ]] && return
+
+  report_check_header "GIF frame analysis"
+
+  if ! cmd_exists xxd; then
+    warn "xxd not available — GIF frame analysis skipped"
+    return
+  fi
+
+  # GIF87a/GIF89a signature: 6 bytes "GIF87a" or "GIF89a"
+  local header
+  header=$(head -c 6 "$f" 2>/dev/null)
+  local header_hex
+  header_hex=$(xxd -p "$f" 2>/dev/null | head -1 | tr -d '\n')
+
+  local gcf lc
+  gcf=$(printf '%s' "$header_hex" | cut -c1-2)
+  lc=$(printf '%s' "$header_hex" | cut -c5-6)
+  local gct_size=$(( 2#${lc} ))  # global color table size flag (1 bit)
+  # GCT size = 2^(1+size) entries; size is bits 0-2 of the packed byte
+  
+  local gct_flag=$(( lc & 0x80 ))
+  local gct_size_bits=$(( lc & 0x07 ))
+  local gct_entries=0
+  if (( gct_flag != 0 )); then
+    gct_entries=$(( 1 << (gct_size_bits + 1) ))
+  fi
+
+  log_value "GIF version" "$(printf '%s' "$header" | head -c 6)"
+  log_value "Global color table" "$([ $gct_flag -ne 0 ] && echo "present ($gct_entries entries)" || echo "not present")"
+
+  # Parse GIF blocks: after the 13-byte logical screen descriptor, the file
+  # consists of blocks: Image Descriptor (0x2C), Extension blocks (0x21),
+  # and Trailer (0x3B).
+  #
+  # Image descriptors start with 0x2C followed by a 10-byte sub-block:
+  #   left position (2 bytes), top position (2 bytes), width (2 bytes),
+  #   height (2 bytes), packed byte (1 byte), local color table size (1 byte)
+  #
+  # Extension introducer: 0x21 followed by extension type:
+  #   0xF9 = Graphic Control Extension (disposal method, transparency, delay)
+  #   0xFE = Comment Extension
+  #   0x01 = Plain Text Extension
+  #   0xFF = Application Extension (Netscape loop counter etc.)
+  #
+  # Trailer: 0x3B ends the GIF.
+
+  local hex_full
+  hex_full=$(xxd -p "$f" | tr -d '\n')
+
+  local frame_count=0
+  local ext_count=0
+  local comment_count=0
+  local app_ext_count=0
+  local gce_count=0
+  local max_frame_delay=0
+  local min_frame_delay=999999
+  local last_frame_offset=0
+  local img_offsets=()
+
+  local pos=12  # Start after GIF87a/GIF89a + 13-byte LSD
+  local total=${#hex_full}
+
+  while (( pos + 2 < total )); do
+    local byte_hex="${hex_full:pos*2:2}"
+    local byte_val=$(( 16#${byte_hex} ))
+
+    case $byte_val in
+      0x2C)  # Image Descriptor
+        (( frame_count++ ))
+        img_offsets+=($pos)
+        # Parse image descriptor fields
+        local img_left img_top img_w img_h img_packed
+        img_left=$(( 16#${hex_full:pos*2+2:4} ))
+        img_top=$(( 16#${hex_full:pos*2+6:4} ))
+        img_w=$(( 16#${hex_full:pos*2+10:4} ))
+        img_h=$(( 16#${hex_full:pos*2+14:4} ))
+        img_packed=$(( 16#${hex_full:pos*2+18:2} ))
+        log_arrow "Frame $frame_count at offset $pos: ${img_w}x${img_h}px at ($img_left,$img_top)"
+        last_frame_offset=$pos
+        # Skip image data: block terminator + LZW minimal code size + data sub-blocks
+        pos=$(( pos + 19 ))  # 10-byte descriptor + 1-byte LZW min code size
+        # Skip sub-blocks: read block size byte, skip that many bytes, repeat until 0
+        while (( pos + 2 < total )); do
+          local block_size=$(( 16#${hex_full:pos*2:2} ))
+          (( block_size == 0 )) && { pos=$(( pos + 2 )); break; }
+          pos=$(( pos + 2 + block_size * 2 ))
+        done
+        ;;
+      0x21)  # Extension
+        (( ext_count++ ))
+        local ext_type=$(( 16#${hex_full:pos*2+4:2} ))
+        case $ext_type in
+          0xF9)  # Graphic Control Extension
+            (( gce_count++ ))
+            # GCE: 2 bytes size(0x04) + 1 byte packed + 2 bytes delay + 1 byte trans color
+            local gce_delay=$(( 16#${hex_full:pos*2+8:4} ))
+            log_arrow "  GCE (frame delay): ${gce_delay}ms"
+            (( gce_delay > max_frame_delay )) && max_frame_delay=$gce_delay
+            (( gce_delay < min_frame_delay )) && min_frame_delay=$gce_delay
+            # Skip GCE: 2+1+2+1 = 6 bytes + block terminator
+            pos=$(( pos + 2 + 2 + 6 + 2 ))
+            ;;
+          0xFE)  # Comment Extension
+            (( comment_count++ ))
+            log_arrow "  Comment extension at offset $pos"
+            comment_hex=$(printf '%s' "$hex_full" | cut -c$((pos*2+6))-$((pos*2+6+100)) 2>/dev/null)
+            log_arrow "  Comment extension at offset $pos"
+            # Check if comment contains suspicious data (non-printable, base64)
+            local comment_clean
+            comment_clean=$(printf '%s' "$comment_hex" | xxd -r -p 2>/dev/null | strings 2>/dev/null | head -3)
+            if [[ -n "$comment_clean" ]]; then
+              log_arrow "    Content: $(printf '%s' "$comment_clean" | head -1)"
+            fi
+            # Skip comment sub-blocks
+            pos=$(( pos + 4 ))
+            while (( pos + 2 < total )); do
+              local block_size=$(( 16#${hex_full:pos*2:2} ))
+              (( block_size == 0 )) && { pos=$(( pos + 2 )); break; }
+              pos=$(( pos + 2 + block_size * 2 ))
+            done
+            ;;
+          0xFF)  # Application Extension
+            (( app_ext_count++ ))
+            local app_id
+            app_id=$(printf '%s' "$hex_full" | cut -c$((pos*2+6))-$((pos*2+13)) 2>/dev/null)
+            log_arrow "  App extension at offset $pos (ID: $app_id)"
+            # Skip app extension sub-blocks
+            pos=$(( pos + 10 ))
+            while (( pos + 2 < total )); do
+              local block_size=$(( 16#${hex_full:pos*2:2} ))
+              (( block_size == 0 )) && { pos=$(( pos + 2 )); break; }
+              pos=$(( pos + 2 + block_size * 2 ))
+            done
+            ;;
+          *)
+            # Skip unknown extension
+            pos=$(( pos + 4 ))
+            while (( pos + 2 < total )); do
+              local block_size=$(( 16#${hex_full:pos*2:2} ))
+              (( block_size == 0 )) && { pos=$(( pos + 2 )); break; }
+              pos=$(( pos + 2 + block_size * 2 ))
+            done
+            ;;
+        esac
+        ;;
+      0x3B)  # Trailer — end of GIF
+        break
+        ;;
+      *)
+        # Unknown byte — skip ahead
+        (( pos++ ))
+        ;;
+    esac
+  done
+
+  log_value "Total frames" "$frame_count"
+  log_value "Extensions" "$ext_count (GCE: $gce_count, comments: $comment_count, app: $app_ext_count)"
+
+  if (( frame_count > 1 )); then
+    if (( min_frame_delay > 0 && max_frame_delay > 0 )); then
+      log_value "Frame delay range" "${min_frame_delay}-${max_frame_delay}ms"
+    fi
+
+    # Single-frame GIFs are often normal; multi-frame GIFs with no delay
+    # (or uniform delay) could be normal animation, but extremely high
+    # frame counts or very short delays in a forensic context are worth noting.
+    if (( frame_count > 10 )); then
+      finding_detailed \
+        "INTERESTING" \
+        "$CATEGORY_CHALLENGE_ARTIFACT" \
+        "Multi-frame GIF with high frame count" \
+        "$f" \
+        "$frame_count frames detected in a single GIF. High frame count GIFs are unusual in normal usage and can be used to hide data across frames or as animation-based steganography carriers. Each frame is a potential hidden-data container." \
+        "LOW" \
+        --evidence "Frame count: $frame_count" \
+        --evidence "Dimensions: varies per frame" \
+        --recommend "Extract each frame with dd at frame offsets and analyze individually" \
+        --recommend "Check if frames differ only in LSB data (steganography across frames)" \
+        --recommend "Verify if GIF contains a Netscape Application Extension (loop counter) for animation"
+    fi
+  fi
+
+  # Check for hidden data in comment extensions or application extensions
+  if (( comment_count > 0 || app_ext_count > 0 )); then
+    finding_detailed \
+      "INTERESTING" \
+      "$CATEGORY_HIDDEN_DATA" \
+      "GIF contains extension blocks (comments/app data) beyond image data" \
+      "$f" \
+      "$(( comment_count + app_ext_count )) extension block(s) (comments/app data) found. These blocks are not rendered as image content and can carry hidden data, metadata, or steganographic payloads. CTF challenges frequently hide data in GIF comment or application extension blocks." \
+      "LOW" \
+      --evidence "Comment extensions: $comment_count" \
+      --evidence "Application extensions: $app_ext_count" \
+      --recommend "Dump extension block contents with xxd/strings" \
+      --recommend "Check for base64-encoded data or CTF flags in extension text"
+  fi
+
+  check_result_none "GIF frame analysis"
+}
+
 
 # ─── Metadata ──────────────────────────────────────────────────────────────
 _image_check_metadata() {
