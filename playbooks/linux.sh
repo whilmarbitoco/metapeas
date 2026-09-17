@@ -35,6 +35,18 @@ playbook_linux() {
   _linux_check_history "$f" "$work" "$all_files"
   _linux_check_modified "$f" "$work" "$all_files"
   _linux_check_persistence "$f" "$work" "$all_files"
+
+  # ─── Package Manager Log Analysis (IMPLEMENTABLE gap) ─────────────────────
+  _linux_check_package_logs "$f" "$work" "$all_files"
+
+  # ─── wtmp/btmp Login History (IMPLEMENTABLE gap) ──────────────────────────
+  _linux_check_wtmp "$f" "$work" "$all_files"
+
+  # ─── LD_PRELOAD / PAM Persistence (IMPLEMENTABLE gap) ────────────────────
+  _linux_check_ld_preload "$f" "$work" "$all_files"
+
+  # ─── Anacron / Per-Interval Cron (IMPLEMENTABLE gap) ──────────────────────
+  _linux_check_anacron "$f" "$work" "$all_files"
 }
 
 # ─── Authentication Log Analysis ────────────────────────────────────────────
@@ -642,3 +654,308 @@ _linux_check_persistence() {
   fi
 }
 
+
+# ─── Package Manager Log Analysis ────────────────────────────────────────────
+# Package manager logs (dpkg.log, yum.log, RPM DB) reveal whether suspicious
+# binaries arrived via package install or were dropped independently.
+_linux_check_package_logs() {
+  local f="$1" work="$2" all_files="$3"
+
+  report_check_header "Package manager log analysis"
+
+  local pkg_logs
+  pkg_logs=$(grep -iE '/var/log/(dpkg\.log|yum\.log|dnf\.log|apt\.log|history\.log)|/var/lib/rpm|/usr/lib/rpm|var/log/Package' "$all_files" 2>/dev/null)
+
+  if [[ -z "$pkg_logs" ]]; then
+    check_result_none "Package manager logs"
+    return
+  fi
+
+  local pkg_count
+  pkg_count=$(printf '%s\n' "$pkg_logs" | wc -l)
+  log_value "Package manager log files" "$pkg_count"
+
+  while IFS= read -r line; do
+    local inode log_path
+    inode=$(printf '%s' "$line" | awk '{print $1}')
+    log_path=$(printf '%s' "$line" | sed 's/^[0-9]*-?[0-9]*  //')
+
+    local extracted="$work/pkg_${inode}.log"
+    icat "$f" "$inode" 2>/dev/null > "$extracted"
+
+    if [[ -s "$extracted" ]] && cmd_exists strings; then
+      local content
+      content=$(strings "$extracted" 2>/dev/null)
+
+      local pkg_suspicious
+      pkg_suspicious=$(printf '%s\n' "$content" \
+        | grep -iE 'curl|wget|/tmp/|/dev/shm|https?://' \
+        | head -n 10)
+
+      if [[ -n "$pkg_suspicious" ]]; then
+        finding_detailed \
+          "INTERESTING" \
+          "$CATEGORY_INSTALLATION" \
+          "Package manager log references suspicious download/install patterns" \
+          "$f" \
+          "Package manager log ($log_path) contains entries referencing curl/wget downloads or temporary paths. This may indicate packages were installed from non-standard sources or that an attacker used package management infrastructure for persistence." \
+          "LOW" \
+          --evidence "Log: $log_path" \
+          --evidence "$(printf '%s\n' "$pkg_suspicious" | head -5)" \
+          --recommend "Review full package manager log for suspicious package installs" \
+          --recommend "Cross-reference installed packages against known-good baseline" \
+          --recommend "Check for tampered RPM/DPKG databases"
+      else
+        log_dim "  $log_path: no suspicious patterns detected"
+      fi
+
+      local line_cnt
+      line_cnt=$(printf '%s\n' "$content" | grep -c . 2>/dev/null || echo 0)
+      log_value "  $log_path" "$line_cnt lines"
+    fi
+
+    rm -f "$extracted"
+  done <<< "$pkg_logs"
+}
+
+# ─── wtmp/btmp Login History Analysis ─────────────────────────────────────────
+# wtmp (login history) and btmp (failed logins) are binary databases tracked
+# by utmp/wtmp. Attackers clearing text logs may miss these.
+_linux_check_wtmp() {
+  local f="$1" work="$2" all_files="$3"
+
+  report_check_header "wtmp/btmp login history analysis"
+
+  local wtmp_files
+  wtmp_files=$(grep -iE '/var/log/(wtmp|btmp|wtmp\.[0-9]*|btmp\.[0-9]*)' "$all_files" 2>/dev/null)
+
+  if [[ -z "$wtmp_files" ]]; then
+    check_result_none "wtmp/btmp files"
+    return
+  fi
+
+  local wt_count
+  wt_count=$(printf '%s\n' "$wtmp_files" | wc -l)
+  log_value "wtmp/btmp files found" "$wt_count"
+
+  while IFS= read -r line; do
+    local inode wt_path
+    inode=$(printf '%s' "$line" | awk '{print $1}')
+    wt_path=$(printf '%s' "$line" | sed 's/^[0-9]*-?[0-9]*  //')
+
+    local extracted="$work/wtmp_${inode}.bin"
+    icat "$f" "$inode" 2>/dev/null > "$extracted"
+
+    if [[ -s "$extracted" ]]; then
+      local file_size
+      file_size=$(stat -c%s "$extracted" 2>/dev/null || echo 0)
+      local est_entries=$(( file_size / 384 ))
+      log_value "  $wt_path" "$(size_h "$extracted") (est. ~$est_entries entries)"
+
+      if cmd_exists last; then
+        log_dim "    last/lastb available — parse with: last -f <extracted_file>"
+      elif cmd_exists strings; then
+        local login_names
+        login_names=$(strings "$extracted" 2>/dev/null \
+          | grep -E '^(pts/|tty[0-9]+|root|login|sshd|pam_unix)' \
+          | head -n 20)
+
+        if [[ -n "$login_names" ]]; then
+          log_value "    String-extracted entries" "$(printf '%s\n' "$login_names" | grep -c .)"
+          playbook_output "wtmp/btmp string extracts" "$login_names" 15
+        fi
+      fi
+
+      if printf '%s\n' "$wt_path" | grep -qi 'btmp'; then
+        if (( est_entries > 50 )); then
+          finding_detailed \
+            "INTERESTING" \
+            "$CATEGORY_RECONNAISSANCE" \
+            "Large btmp (failed login) database detected" \
+            "$f" \
+            "$est_entries estimated failed login entries in btmp. A large btmp suggests extensive brute-force or password-guessing activity. btmp is often overlooked by attackers clearing auth.log." \
+            "LOW" \
+            --evidence "btmp size: $(size_h "$extracted")" \
+            --evidence "Estimated entries: $est_entries" \
+            --recommend "Parse btmp with lastb if available" \
+            --recommend "Cross-reference failed login sources with auth.log"
+        fi
+      fi
+    fi
+
+    rm -f "$extracted"
+  done <<< "$wtmp_files"
+}
+
+# ─── LD_PRELOAD / PAM Module Persistence Detection ───────────────────────────
+# /etc/ld.so.preload and modified PAM modules are rootkit indicators.
+_linux_check_ld_preload() {
+  local f="$1" work="$2" all_files="$3"
+
+  report_check_header "LD_PRELOAD and PAM persistence"
+
+  local ld_preload
+  ld_preload=$(grep -iE '/etc/ld\.so\.preload' "$all_files" 2>/dev/null)
+
+  if [[ -n "$ld_preload" ]]; then
+    local inode
+    inode=$(printf '%s' "$ld_preload" | head -1 | awk '{print $1}')
+    local extracted="$work/ldpreload.txt"
+    icat "$f" "$inode" 2>/dev/null > "$extracted"
+
+    if [[ -s "$extracted" ]] && cmd_exists strings; then
+      local content
+      content=$(strings "$extracted" 2>/dev/null | grep -v '^\s*$' | head -10)
+
+      if [[ -n "$content" ]]; then
+        finding_detailed \
+          "HIGH" \
+          "$CATEGORY_ROOTKIT" \
+          "LD_PRELOAD shared library injection detected" \
+          "$f" \
+          "/etc/ld.so.preload is configured with $content. This file forces the dynamic linker to load specified shared libraries into every dynamically-linked executable — a classic rootkit technique for intercepting system calls, hiding processes, or injecting malicious code into all processes." \
+          "HIGH" \
+          --evidence "ld.so.preload contents:" \
+          --evidence "$content" \
+          --recommend "Examine each listed shared library with executable forensics playbook" \
+          --recommend "Check library file timestamps against system timeline" \
+          --recommend "Compare against known-good ld.so.preload (should be empty on most systems)" \
+          --recommend "Check for corresponding entries in loaded module lists (lsmod/proc/modules)"
+      else
+        log_dim "  /etc/ld.so.preload exists but appears empty — normal on most systems"
+      fi
+    fi
+
+    rm -f "$extracted"
+  fi
+
+  local pam_files
+  pam_files=$(grep -iE '/etc/pam\.d/|^/lib/.*security/|/usr/lib/.*pam|openpam' "$all_files" 2>/dev/null)
+
+  if [[ -n "$pam_files" ]]; then
+    local pam_count
+    pam_count=$(printf '%s\n' "$pam_files" | wc -l)
+    log_value "PAM configuration/modules" "$pam_count entries"
+
+    local unusual_pam
+    unusual_pam=$(printf '%s\n' "$pam_files" \
+      | grep -vE '/etc/pam\.d/(system-auth|pam\.d|login|su|sshd|passwd|cron|at|sudo|systemd-user|other|acct|chfn|chsh|chage|fingerprint|group|issue|newusers|postlogin|saacle|rhosts|smartcard|tally|unix|unconv|unix-acct|unix-group|unix-session|update)' \
+      | head -n 15)
+
+    if [[ -n "$unusual_pam" ]]; then
+      log_value "  Non-standard PAM entries" "$(printf '%s\n' "$unusual_pam" | grep -c .)"
+      playbook_output "Non-standard PAM paths" "$unusual_pam" 10
+    fi
+  fi
+
+  check_result_none "LD_PRELOAD/PAM check"
+}
+
+# ─── Anacron / Per-Interval Cron Persistence ─────────────────────────────────
+# anacron and per-interval cron directories (cron.daily/hourly/weekly/monthly)
+# are separate from /etc/crontab and /etc/cron.d/ — often overlooked.
+_linux_check_anacron() {
+  local f="$1" work="$2" all_files="$3"
+
+  report_check_header "Anacron and per-interval cron analysis"
+
+  local anacron_entries
+  anacron_entries=$(grep -iE '/etc/anacrontab|/etc/cron\.(daily|hourly|weekly|monthly)/|/var/spool/anacron/' "$all_files" 2>/dev/null)
+
+  if [[ -z "$anacron_entries" ]]; then
+    check_result_none "Anacron/cron intervals"
+    return
+  fi
+
+  local ana_count
+  ana_count=$(printf '%s\n' "$anacron_entries" | wc -l)
+  log_value "Anacron/per-interval entries" "$ana_count"
+
+  local daily hourly weekly monthly anacrontab
+  daily=$(printf '%s\n' "$anacron_entries" | grep -i '/cron\.daily/' || true)
+  hourly=$(printf '%s\n' "$anacron_entries" | grep -i '/cron\.hourly/' || true)
+  weekly=$(printf '%s\n' "$anacron_entries" | grep -i '/cron\.weekly/' || true)
+  monthly=$(printf '%s\n' "$anacron_entries" | grep -i '/cron\.monthly/' || true)
+  anacrontab=$(printf '%s\n' "$anacron_entries" | grep -i 'anacrontab' || true)
+
+  [[ -n "$daily" ]] && log_value "  cron.daily" "$(printf '%s\n' "$daily" | wc -l) entries"
+  [[ -n "$hourly" ]] && log_value "  cron.hourly" "$(printf '%s\n' "$hourly" | wc -l) entries"
+  [[ -n "$weekly" ]] && log_value "  cron.weekly" "$(printf '%s\n' "$weekly" | wc -l) entries"
+  [[ -n "$monthly" ]] && log_value "  cron.monthly" "$(printf '%s\n' "$monthly" | wc -l) entries"
+  [[ -n "$anacrontab" ]] && log_value "  anacrontab" "$(printf '%s\n' "$anacrontab" | wc -l) entries"
+
+  if [[ -n "$anacrontab" ]]; then
+    local inode
+    inode=$(printf '%s' "$anacrontab" | head -1 | awk '{print $1}')
+    local extracted="$work/anacrontab.txt"
+    icat "$f" "$inode" 2>/dev/null > "$extracted"
+
+    if [[ -s "$extracted" ]] && cmd_exists strings; then
+      local content
+      content=$(strings "$extracted" 2>/dev/null)
+
+      local ana_suspicious
+      ana_suspicious=$(printf '%s\n' "$content" \
+        | grep -vE '^\s*#|^\s*$' \
+        | grep -iE '/tmp/|/dev/shm|/var/tmp/|curl |wget |chmod |nc |ncat |python.*-c|perl.*-e' \
+        | head -n 10)
+
+      if [[ -n "$ana_suspicious" ]]; then
+        finding_detailed \
+          "POTENTIAL" \
+          "$CATEGORY_PERSISTENCE" \
+          "Suspicious entries in anacrontab" \
+          "$f" \
+          "Anacrontab contains commands referencing temporary paths or download-and-execute patterns. Anacron ensures jobs run even if the system was off at the scheduled time — useful for persistence that survives reboots." \
+          "MEDIUM" \
+          --evidence "$(printf '%s\n' "$ana_suspicious" | head -5)" \
+          --recommend "Extract and analyze each anacrontab command target" \
+          --recommend "Check timestamps of anacrontab and referenced scripts" \
+          --recommend "Verify against expected system anacron configuration"
+      fi
+
+      rm -f "$extracted"
+    fi
+  fi
+
+  for dir_pattern in daily hourly weekly monthly; do
+    local dir_entries
+    dir_entries=$(printf '%s\n' "$anacron_entries" | grep -i "/cron\.${dir_pattern}/" || true)
+    if [[ -n "$dir_entries" ]]; then
+      local sample_inode
+      sample_inode=$(printf '%s\n' "$dir_entries" | head -1 | awk '{print $1}')
+      if [[ -n "$sample_inode" ]]; then
+        local extracted="$work/cron_${dir_pattern}.txt"
+        icat "$f" "$sample_inode" 2>/dev/null > "$extracted"
+
+        if [[ -s "$extracted" ]] && cmd_exists strings; then
+          local content
+          content=$(strings "$extracted" 2>/dev/null)
+          local suspicious
+          suspicious=$(printf '%s\n' "$content" \
+            | grep -iE '/tmp/|/dev/shm|/var/tmp/|curl |wget |chmod \+x|nc |ncat |bash -c|python.*-c|perl.*-e|base64' \
+            | head -n 5)
+
+          if [[ -n "$suspicious" ]]; then
+            finding_detailed \
+              "POTENTIAL" \
+              "$CATEGORY_PERSISTENCE" \
+              "Suspicious script in cron.$dir_pattern directory" \
+              "$f" \
+              "A script in /etc/cron.$dir_pattern contains suspicious commands (temporary path execution, download-and-execute, or obfuscation). Per-interval cron directories run scripts at their interval and are common persistence locations." \
+              "MEDIUM" \
+              --evidence "Directory: /etc/cron.$dir_pattern" \
+              --evidence "$(printf '%s\n' "$suspicious" | head -3)" \
+              --recommend "Extract and analyze all scripts in /etc/cron.$dir_pattern" \
+              --recommend "Check script timestamps against system compromise timeline" \
+              --recommend "Look for scripts with no legitimate system purpose"
+          fi
+
+          rm -f "$extracted"
+        fi
+      fi
+    fi
+  done
+
+  check_result_none "Anacron/per-interval cron check"
+}
