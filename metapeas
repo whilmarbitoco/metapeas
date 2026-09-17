@@ -132,9 +132,11 @@ for target in "${TARGETS[@]}"; do
     LAST_TYPE="git"
     if (( JSON )); then
       local_hash=""
-      [[ -d "$target" ]] && local_hash=$(sha256 "$target/.git" 2>/dev/null || true)
+      if [[ -d "$target" ]]; then
+        local_hash=$(sha256 "$target/.git" 2>/dev/null || true)
+      fi
       [[ -z "$local_hash" ]] && [[ -f "$target" ]] && local_hash=$(sha256 "$target")
-      [[ -z "$local_hash" ]] && local_hash=$(sha256 "$target")
+      [[ -z "$local_hash" ]] && local_hash="(directory)"
       printf '%s\t%s\t%s\t%s\n' "$target" "git" "Git repository" "$local_hash" >> "$TMPROOT/targets.tsv"
     fi
   else
