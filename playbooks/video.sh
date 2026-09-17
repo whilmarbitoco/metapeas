@@ -216,6 +216,8 @@ except Exception as e:
               --recommend "Check subtitle formatting for hidden whitespace/zero-width characters" \
               --recommend "Analyze subtitle timing patterns"
           fi
+          # ── Subtitle covert-channel analysis: zero-width chars, entropy ───
+          _video_check_subtitle_covert "$work" "$f" "$extracted_sub" "$sub_count"
           analyze_one "$extracted_sub"
         fi
       fi
@@ -308,10 +310,27 @@ _video_check_frames() {
 
   log_value "Keyframes extracted" "$frame_count"
 
+  # ── Keyframe interval analysis: GOP spacing anomalies ──────────────────────
+  # Detects anomalous GOP spacing (frame insertion/modification) by computing
+  # inter-keyframe intervals from ffprobe show_frames timestamps and flagging
+  # outliers via simple IQR gating.
+  if cmd_exists ffprobe; then
+    _video_check_keyframe_intervals "$f" "$work" "$frames_dir" "$frame_count"
+  fi
+
   # Check frames for anomalies
   local frame_sample
   frame_sample=$(find "$frames_dir" -type f -printf '%f (%s bytes)\n' 2>/dev/null | head -15)
   playbook_output "Extracted keyframes" "$frame_sample" 15
+
+  # ── Keyframe interval analysis: GOP spacing anomalies ──────────────────────
+  # ffprobe can report each frame's PTS; I-frames extracted via the ffmpeg step
+  # above already give us a physical sample, but the *timing* between keyframes
+  # is what catches frame insertion/modification. Pull frame timestamps via
+  # ffprobe show_frames and compute inter-keyframe intervals.
+  if cmd_exists ffprobe; then
+    _video_check_keyframe_intervals "$f" "$work" "$frames_dir" "$frame_count"
+  fi
 
   # Scan keyframes for hidden data patterns
   local anomaly_frames=""
@@ -474,4 +493,135 @@ print(0 if best < 0 else max(0, len(data) - (len(data) - len(tail) + best)))
     log_dim "  No appended data detected (container size matches file size)"
     check_result_none "Appended data"
   fi
+}
+
+# ─── Keyframe Interval Analysis ──────────────────────────────────────────────
+_video_check_keyframe_intervals() {
+  local f="$1" work="$2" frames_dir="$3" frame_count="$4"
+  report_check_header "Keyframe interval analysis"
+  local pts_file="$work/frame_pts.tsv"
+  : > "$pts_file"
+  ffprobe -v error -show_entries frame=pict_type,pts_time -of csv=p=0 "$f" 2>/dev/null \
+    | awk -F',' '{ if ($2 != "\"\"") print $2 }' > "$pts_file" 2>/dev/null || true
+  local npts=$(wc -l < "$pts_file" 2>/dev/null)
+  if (( npts < 3 )); then
+    log_dim "  Could not extract frame timestamps (need >= 3 frames)"
+    return
+  fi
+  local ipts_file="$work/iframe_pts.tsv"
+  : > "$ipts_file"
+  ffprobe -v error -show_entries frame=pict_type -of csv=p=0 "$f" 2>/dev/null \
+    | paste -d$'\t' "$pts_file" - 2>/dev/null \
+    | awk -F'\t' '$2=="I" { print $1 }' > "$ipts_file" 2>/dev/null || true
+  local ipts_n=$(wc -l < "$ipts_file" 2>/dev/null)
+  local interval_file="$work/intervals.tsv"
+  : > "$interval_file"
+  if (( ipts_n >= 2 )); then
+    awk 'NR>1 { print $1 - prev } { prev=$1 }' "$ipts_file" > "$interval_file"
+  else
+    awk 'NR>1 { print $1 - prev } { prev=$1 }' "$pts_file" > "$interval_file"
+  fi
+  local intervals_n=$(wc -l < "$interval_file" 2>/dev/null)
+  if (( intervals_n < 2 )); then
+    log_dim "  Not enough interval data to analyze"
+    return
+  fi
+  local stats
+  stats=$(awk '
+    { v[NR]=$1+0; s+=$1; n++ }
+    END {
+      if (n < 2) { print "0\t0\t0\t0\t0\t0"; exit }
+      asort(v)
+      med = (n%2) ? v[int((n+1)/2)] : (v[n/2]+v[n/2+1])/2
+      qi = int((n+1)/4); if (qi<1) qi=1
+      q3i = int(3*(n+1)/4); if (q3i>n) q3i=n
+      q1 = v[qi]; q3 = v[q3i]; iqr = q3 - q1
+      mean = s/n
+      print mean "\t" med "\t" q1 "\t" q3 "\t" iqr "\t" n
+    }' "$interval_file")
+  local mean=$(printf '%s' "$stats" | cut -f1)
+  local med=$(printf '%s' "$stats" | cut -f2)
+  local q1=$(printf '%s' "$stats" | cut -f3)
+  local q3=$(printf '%s' "$stats" | cut -f4)
+  local iqr=$(printf '%s' "$stats" | cut -f5)
+  log_value "Frames analyzed" "$npts"
+  log_value "I-frames" "${ipts_n:-?}"
+  log_value "Mean inter-keyframe interval" "${mean:-?} s"
+  log_value "Median inter-keyframe interval" "${med:-?} s"
+  log_dim "  Q1=$q1  Q3=$q3  IQR=$iqr"
+  local outliers
+  outliers=$(awk -v iqr="$iqr" -v q1="$q1" -v q3="$q3" '
+    BEGIN { lower = q1 - 1.5*iqr; upper = q3 + 1.5*iqr }
+    { if ($1 < lower || $1 > upper) print $0 }
+  ' "$interval_file" 2>/dev/null)
+  local outlier_count=$(printf '%s\n' "$outliers" | grep -c '.' 2>/dev/null || echo 0)
+  if (( outlier_count > 0 )) && (( iqr > 0 )); then
+    log_value "Anomalous keyframe intervals" "$outlier_count"
+    finding_detailed \
+      "INTERESTING" \
+      "$CATEGORY_ANTI_FORENSICS" \
+      "Anomalous keyframe interval detected — possible frame insertion/modification" \
+      "$f" \
+      "$outlier_count inter-keyframe interval(s) fall outside the population norm (>1.5×IQR from Q3 or below Q1). Unusual GOP spacing can indicate frames inserted or removed after encoding, a sign of tampering or selective frame replacement." \
+      "MEDIUM" \
+      --evidence "Interval distribution: mean=${mean:-?}s, median=${med:-?}s, IQR=${iqr}s" \
+      --evidence "Outlier intervals (s): $(printf '%s\n' "$outliers" | head -10 | tr '\n' ' ')" \
+      --recommend "Review the frames at anomalous interval positions" \
+      --recommend "Compare against known encoding GOP settings for the container" \
+      --recommend "Extract full frame timeline via ffprobe show_frames for detailed review" \
+      --recommend "Cross-reference with appended data check — modified videos often carry payloads after container end"
+  else
+    log_dim "  No anomalous intervals detected (GOP spacing within normal range)"
+  fi
+}
+
+# ─── Subtitle covert-channel analysis ────────────────────────────────────────
+_video_check_subtitle_covert() {
+  local work="$1" f="$2" sub_file="$3" sub_count="$4"
+  [[ -f "$sub_file" ]] || return
+  [[ ! -s "$sub_file" ]] && return
+  report_check_header "Subtitle covert-channel check"
+  # ── Zero-width character detection ─────────────────────────────────────────
+  local zw_hits
+  zw_hits=$(grep -aP '[\x{200B}\x{200C}\x{200D}\x{FEFF}\x{2060}\x{AD}]' "$sub_file" 2>/dev/null | wc -l)
+  if (( zw_hits > 0 )); then
+    log_value "Zero-width characters in subtitle" "$zw_hits"
+    finding_detailed \
+      "HIGH" \
+      "$CATEGORY_HIDDEN_DATA" \
+      "Zero-width Unicode characters detected in subtitle stream" \
+      "$f" \
+      "$zw_hits zero-width character(s) (U+200B/ZWSP, U+200C/ZWNJ, U+200D/ZWJ, U+FEFF/BOM, U+2060, U+00AD) found in the subtitle — a common covert-channel technique for hiding data in plain-text subtitles that renders invisibly." \
+      "HIGH" \
+      --evidence "Zero-width char count: $zw_hits" \
+      --recommend "Examine the subtitle file byte-by-byte for hidden character sequences" \
+      --recommend "Decode zero-width sequences as potential binary/ASCII data" \
+      --recommend "Check if the covert channel encodes a message or payload"
+  else
+    log_dim "  No zero-width characters detected"
+  fi
+  # ── High-entropy subtitle content ──────────────────────────────────────────
+  local text_only
+  text_only=$(sed 's/<[^>]*>//g; s/{[^}]*}//g' "$sub_file" 2>/dev/null \
+    | grep -v '^\s*$' | head -200)
+  if [[ -n "$text_only" ]]; then
+    local ent
+    ent=$(printf '%s' "$text_only" | _entropy_awk 2>/dev/null)
+    if [[ -n "$ent" ]] && awk -v e="$ent" 'BEGIN { if (e+0 > 5.0) exit 0; else exit 1 }'; then
+      log_value "Subtitle text entropy" "$ent"
+      finding_detailed \
+        "POTENTIAL" \
+        "$CATEGORY_HIDDEN_DATA" \
+        "High-entropy content in subtitle text" \
+        "$f" \
+        "Extracted subtitle text has entropy of ${ent}s (>5.0 bits/char threshold) — higher than typical natural-language subtitles, suggesting encoded, encrypted, or random content embedded in the subtitle stream." \
+        "MEDIUM" \
+        --evidence "Entropy: ${ent} bits/char" \
+        --recommend "Review the high-entropy subtitle lines for encoded payloads" \
+        --recommend "Check for base64, hex, or other encoding patterns in the text"
+    else
+      log_dim "  Subtitle text entropy: ${ent:-?} bits/char (normal)"
+    fi
+  fi
+  log_dim "  Subtitle covert-channel check complete"
 }
