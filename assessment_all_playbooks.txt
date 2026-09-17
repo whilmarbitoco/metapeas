@@ -1,0 +1,294 @@
+# MetaPEAS — Consolidated Playbook Gap Summary (All 17 Playbooks)
+
+**Generated:** 2026-09-17 | **Source:** subagent assessments + web research + implementation reads
+**Legend:** [IMPLEMENTABLE] = pure bash addition; [NEEDS_TOOL] = requires external binary (not pure bash)
+**Status key:** ✅ Done = implemented & pushed; 🔴/🟡/🟢 = gap still open
+
+---
+
+## 1. archive.sh — Archive Forensics
+
+| Severity | Gap | Tag |
+|---|---|---|
+| ✅ Done | Zip bomb / nesting depth: _archive_check_depth tracks max recursion depth during nested extraction, flags >3 levels as archive bomb / obfuscation chain indicator | [IMPLEMENTED in 27d1366] |
+| ✅ Done | Path traversal: _archive_check_paths extended with Unicode homoglyph (Cyrillic/Greek/fullwidth), NTFS ADS (filename:stream), long-path (>255 char) detection | [IMPLEMENTED in 27d1366] |
+| ✅ Done | _archive_check_polyglot: scans 6 offsets for magic bytes of different formats than extension (ZIP PK/RAR/7z/GIF8/PNG/%PDF/BMP/JPEG/ELF/MZ-PE), flags polyglot files | [IMPLEMENTED in 27d1366] |
+| 🟡 Medium | Per-entry entropy analysis requires per-entry extraction before entropy computation; noted as follow-up when extraction pipeline is in place | [IMPLEMENTABLE — deferred] |
+| ✅ Done | _archive_check_identical_timestamps: detects all entries sharing same timestamp — batch-creation signal (automated download, malware dropper, mass-creation farms) | [IMPLEMENTED in 27d1366] |
+| 🟢 Low | Compression method per-entry: unzip -v method column works for ZIP only; 7z/unrar not installed for other formats — noted as follow-up | [IMPLEMENTABLE — deferred] |
+
+---
+
+## 2. document.sh — Document Forensics
+
+| Severity | Gap | Tag |
+|---|---|---|
+| 🔴 High | No PDFid/PDF-parser style structured object analysis — current PDF analysis is strings-based (grep for JS/OpenAction/AA). Misses obfuscated JS in indirect objects and object streams | [NEEDS_TOOL] — pdfid/peepdf/PDF-parser binary |
+| 🟡 Medium | Office analysis only covers OOXML (.docx/.xlsx/.pptx). No legacy binary Office format (.doc/.xls/.ppt/.xlsb) — these use OLE structured storage and can contain macros/DDE | [NEEDS_TOOL] — oletools (olevba/oleid) are Python; strings-based OLE scanning is possible but low-confidence |
+| ✅ Done | _document_check_vba_content: extracts vbaProject.bin from OOXML, scans strings for 4 categories (auto-exec triggers, execution functions, encoded downloads, command targets) — content-level triage beyond presence | [IMPLEMENTED in 29c6b72] |
+| ✅ Done | _document_check_dde_xml: XML-level DDE detection via unzip + grep in settings.xml (Word DDEAUTO/fldSimple) and .rels — more reliable than strings scanning | [IMPLEMENTED in 29c6b72] |
+| ✅ Done | _document_check_embedded_types: extracts embedded objects from OOXML (word/embeddings, xl/embeddings, ppt/embeddings/objects, oleObject, Package/) and types via xxd magic (ZIP/RAR/7z/PDF/GIF/PNG/JPEG/BMP/PE/ELF/MP3/OGG) with strings fallback | [IMPLEMENTED in 29c6b72] |
+| 🟢 Low | Metadata consistency checks deferred — exiftool not installed on this system; logic ready for when exiftool becomes available | [IMPLEMENTABLE — deferred] |
+| 🟢 Low | No detection of PDF launch actions paired with JavaScript (amplified risk) | [IMPLEMENTABLE] — combine AA + JS presence |
+
+---
+
+## 3. executable.sh — Executable Triage
+
+| Severity | Gap | Tag |
+|---|---|---|
+| ✅ Done | _exec_check_pe_timestamp: extracts PE linker timestamp from objdump -x, flags zero epoch (1970-01-01), far-future (>10 years ahead), and pre-1973 timestamps as anomaly indicators | [IMPLEMENTED in cb00360] |
+| ✅ Done | _exec_check_pe_section_names: detects non-standard section names via objdump -h, comparing against known normal prefixes (.text/.data/.rdata/.rsrc/.reloc/.idata/.edata/.pdata/.xdata/.bss/.tls et al); flags random/single-char/non-matching names as packing indicators | [IMPLEMENTED in cb00360] |
+| ✅ Done | _exec_check_pe_entry_point: maps OEP (objdump -x entry point address) to section via VMA range matching; flags OEP in .data/.rsrc/.bss/.rdata as packer/stub indicator (normal OEP is in .text) | [IMPLEMENTED in cb00360] |
+| ✅ Done | _exec_check_pe_overlay: computes file size minus last section disk end (offset+size) to detect appended data beyond PE image; flags overlays >30% of file size as potential dropper/installer embedded payload | [IMPLEMENTED in cb00360] |
+| ✅ Done | _exec_check_pe_tls: checks objdump -x optional header for TLS directory presence; TLS callbacks execute before OEP and are common anti-debug/anti-analysis vectors in packers and malware | [IMPLEMENTED in cb00360] |
+| 🟡 Medium | No delay import detection | [NEEDS_TOOL] — needs pefile-level parsing |
+| ✅ Done | _exec_check_elf: readelf -h/-l/-d/-s for ELF class, data encoding, type, machine, LOAD segment count, GNU_STACK executable flag (NX bypass), GNU_RELRO presence (GOT protection), NEEDED shared library count/listing, and symbol table presence/stripping status | [IMPLEMENTED in cb00360] |
+| 🟢 Low | ELF handling minimal — just architecture ID, no program header analysis, no dynamic section inspection, no symbol analysis | [IMPLEMENTABLE] — readelf -h/-l/-d/-s |
+
+---
+
+## 4. pcap.sh — PCAP / Network Forensics
+
+| Severity | Gap | Tag |
+|---|---|---|
+| 🔴 High | Core protocol dissection depends on tshark (Wireshark CLI) — pure bash cannot parse pcap binary format or decode 3000+ protocols | [NEEDS_TOOL] — tshark is fundamental; without it the playbook is crippled |
+| 🟡 Medium | No Zeek/Suricata normalized flow log integration — professional workflows use Zeek for structured connection/log/endpoint logs, not raw pcap dissection alone | [NEEDS_TOOL] — zeek binary + Zeek scripts |
+| 🟡 Medium | No stream reassembly for payload extraction — HTTP file exfiltration, binary downloads, and C2 beacon payloads require TCP stream reassembly | [NEEDS_TOOL] — tshark -z follow, tcpflow, or NetworkMiner; bash cannot reassemble TCP streams |
+| 🟡 Medium | No DNS tunneling detection via entropy/length analysis — DNS query names with high entropy or abnormal length are tunnel indicators; professional workflows compute label entropy per query | [IMPLEMENTABLE] — extract DNS qname via tshark, compute entropy with _common.sh helper, flag anomalous |
+| 🟡 Medium | No HTTP exfiltration detection — POST requests with large data.len to external hosts is a primary exfil indicator; needs tshark field extraction + thresholding | [NEEDS_TOOL] — tshark field extraction + bash thresholding is hybrid; pure tshark dependency |
+| 🟡 Medium | No beacon/periodicity detection — regular-interval outbound connections to same host are C2 beacon signals; professional workflows cluster connection timestamps and detect periodicity | [IMPLEMENTABLE] — tshark output → bash timestamp clustering + interval histogram |
+| 🟢 Low | TLS inspection without decryption keys is limited to metadata (certs, JA3 fingerprints, SNI). Full payload inspection requires session key logging (SSLKEYLOGFILE) or private key access | [NEEDS_TOOL] — TLS decryption needs keys; JA3/sni extraction is tshark-dependent |
+| 🟢 Low | No outlier/frequency analysis on protocol distribution — unusual protocol ratios (e.g. 90% ICMP) can indicate tunneling; bash histogram on tshark protocol output is feasible | [IMPLEMENTABLE] — tshark -z io,protocols → bash frequency analysis |
+
+---
+
+## 5. windows.sh — Windows Artifact Analysis
+
+| Severity | Gap | Tag |
+|---|---|---|
+| 🔴 High | Prefetch parsing: lists .pf files via fls but does not parse them — no run count, last execution time, or referenced file extraction. Professional workflow uses PECmd.exe | [NEEDS_TOOL] — PECmd (Eric Zimmerman) or pe-parser |
+| 🔴 High | Amcache parsing: locates Amcache.hve but does not extract SHA1 hashes, compile timestamps, publisher metadata, or file paths. Professional workflow uses AmcacheParser.exe | [NEEDS_TOOL] — AmcacheParser (Eric Zimmerman) |
+| 🔴 High | ShimCache/AppCompatCache: reads SYSTEM hive via TSK but does not parse the AppCompatCache binary blob — no executable path + last-modified-time extraction. Professional workflow uses AppCompatCacheParser.exe | [NEEDS_TOOL] — AppCompatCacheParser (Eric Zimmerman) |
+| 🟡 Medium | Registry analysis: basic string extraction from hive files but no structured hive parsing — no key/value enumeration, no timestamp extraction, no UserAssist/ShellBags/CumRed parsing. Professional workflow uses RECmd.exe or RegRipper | [NEEDS_TOOL] — RECmd (Eric Zimmerman) or RegRipper |
+| 🟡 Medium | ShellBags: detected via fls but not parsed — no folder navigation history, no last-access timestamps, no removed folder evidence. Professional workflow uses SBECmd.exe | [NEEDS_TOOL] — SBECmd (Eric Zimmerman) |
+| 🟡 Medium | LNK file parsing: detects .lnk files but does not parse target paths, volume serials, MAC timestamps, or network share info. Professional workflow uses LECmd.exe | [NEEDS_TOOL] — LECmd (Eric Zimmerman) |
+| 🟡 Medium | Jump List parsing: detects .automaticDestinations-ms and .customDestinations-ms but does not parse embedded LNK details, AppIDs, or accessed files. Professional workflow uses JLECmd.exe | [NEEDS_TOOL] — JLECmd (Eric Zimmerman) |
+| 🟡 Medium | SRUM parsing: locates SRUDB.dat but does not parse network/app usage records. Professional workflow uses SrumECmd.exe (requires SOFTWARE hive for SID resolution) | [NEEDS_TOOL] — SrumECmd (Eric Zimmerman) |
+| 🟢 Low | USB device history from registry (HKLM\SYSTEM\CurrentControlSet\Enum\USBSTOR) — detect via strings on SYSTEM hive; full parsing needs registry tool | [IMPLEMENTABLE] — strings + grep on SYSTEM hive for USBSTOR keys |
+| 🟢 Low | Browser artifact extraction (Chrome/Edge/Firefox history, downloads, cookies) — detect via fls path matching; deep parsing needs browser-specific tools | [IMPLEMENTABLE] — fls path enumeration + icat extraction + strings for basic URL/cookie detection |
+
+---
+
+## 6. image.sh — Image Forensics
+
+| Severity | Gap | Tag |
+|---|---|---|
+| 🔴 High | binwalk dependency for embedded data signature scanning — fast native scan exists but deep mode needs binwalk for zlib/deflate and exotic magics | [NEEDS_TOOL] — binwalk binary |
+| 🔴 High | zsteg dependency for PNG LSB steganography analysis — pure bash cannot analyse bit planes meaningfully | [NEEDS_TOOL] — zsteg (Ruby) binary |
+| 🔴 High | steghide dependency for JPEG steganography extraction — steghide detect/extract is the core JPEG stego check | [NEEDS_TOOL] — steghide binary |
+| 🟡 Medium | No stegseek brute-force extraction — steghide with empty password may fail; stegseek brute-forces wordlists against JPEG stego | [NEEDS_TOOL] — stegseek binary + wordlist |
+| 🟡 Medium | No metadata forgery detection — creation date after modification date, software field mismatches, GPS coordinate consistency checks | [IMPLEMENTABLE] — exiftool output cross-field parsing |
+| 🟡 Medium | No JPEG EXIF thumbnail analysis — thumbnails stored in EXIF can contain hidden data or differ from main image (evidence of editing) | [IMPLEMENTABLE] — extract EXIF thumbnail via dd at offset, analyze separately |
+| 🟢 Low | No GIF/animated image analysis — frame count, frame metadata, hidden frames in animated GIFs | [IMPLEMENTABLE] — GIF header parsing via xxd/dd for frame count + frame separator detection |
+| 🟢 Low | No histogram/statistical analysis for steganographic detection — chi-square analysis, RS analysis are standard stego detection techniques | [NEEDS_TOOL] — zsteg handles some; advanced stats need specialized tools |
+
+---
+
+## 7. linux.sh — Linux Filesystem Analysis
+
+| Severity | Gap | Tag |
+|---|---|---|
+| 🟡 Medium | No auditd log analysis (ausearch/aureport) — auditd EXECVE records are the closest Linux equivalent to Windows process-creation auditing; professional workflows query auditd for execve, file access, and syscall events | [NEEDS_TOOL] — auditd must be configured pre-incident; ausearch/aureport are part of auditd package |
+| 🟡 Medium | No systemd journal (journalctl) binary journal parsing — journal files under /var/log/journal/ are binary and queryable with journalctl; attackers clearing text logs may miss journal data | [NEEDS_TOOL] — journalctl binary for offline journal file parsing (journalctl --file) |
+| 🟢 Low | No package manager log analysis (/var/log/dpkg.log, /var/log/yum.log, RPM database) — establishes whether suspicious binaries arrived via package install or were dropped independently | [IMPLEMENTABLE] — fls path matching + icat extraction + strings/grep for package log patterns |
+| 🟢 Low | No wtmp/btmp analysis via last/lastb — binary login history databases; attackers clearing auth.log may miss wtmp/btmp records | [IMPLEMENTABLE] — fls path matching for /var/log/wtmp and /var/log/btmp; extract with icat, parse with last/lastb if available (or strings + grep for basic login records) |
+| 🟢 Low | No LD_PRELOAD or PAM module persistence detection — /etc/ld.so.preload and modified PAM modules (/etc/pam.d/, /lib/security/) are rootkit indicators | [IMPLEMENTABLE] — fls path matching + icat content check for ld.so.preload and pam.d files |
+| 🟢 Low | No at/cron.daily/cron.hourly/cron.weekly/anacron persistence coverage — cron persistence is checked via /etc/cron.* and spool but anacron and per-interval directories are separate | [IMPLEMENTABLE] — add fls grep patterns for anacron, cron.daily, cron.hourly, cron.weekly |
+
+---
+
+## 8. logs.sh — Text / System Log Analysis
+
+| Severity | Gap | Tag |
+|---|---|---|
+| 🟡 Medium | No timeline correlation across multiple log files — professional workflows build super-timelines (Plaso/log2timeline) that merge auth.log, syslog, bash history, wtmp, journald, auditd into one sortable event sequence; current playbook analyzes one file at a time | [IMPLEMENTABLE] — bash timestamp normalization + sort -m merge of multiple log outputs; full Plaso is [NEEDS_TOOL] |
+| 🟡 Medium | No log gap/tampering detection — attackers frequently clear or truncate logs; detecting missing time ranges (gaps in timestamp sequences) is a key anti-forensics indicator | [IMPLEMENTABLE] — extract timestamp sequence per format, detect gaps > threshold via bash date math |
+| 🟡 Medium | No structured log format beyond JSON/CSV/Apache/syslog/Windows XML — Elasticsearch JSON, Splunk JSON, CloudWatch, journald JSON exports are common in modern environments | [IMPLEMENTABLE] — extend _logs_classify with additional format patterns + jq-based field extraction |
+| 🟢 Low | No GeoIP enrichment on source IPs — professional workflows enrich IPs with geo/continent/ASO data for reconnaissance and brute-force source characterization | [NEEDS_TOOL] — maxmind GeoIP databases + mmdb lookup tool; or online API (network-dependent) |
+| 🟢 Low | No log format-specific deep parsing for Windows Event Log XML exports — playbook detects windows_xml format but treats it as text; structured Event ID extraction from XML exports is feasible | [IMPLEMENTABLE] — grep + sed for EventID/ProviderName/Data fields from XML export files |
+
+---
+
+## 9. evtx.sh — Windows Event Log (EVTX) Analysis
+
+| Severity | Gap | Tag |
+|---|---|---|
+| 🔴 High | evtx_dump dependency for JSONL/XML event dumping — without evtx_dump, the playbook falls back to rough size-based estimation and raw strings scanning; professional EVTX analysis requires a parser (GoEvtx, EvtxECmd, Chainsaw, Hayabusa) | [NEEDS_TOOL] — evtx_dump (GoEvtx) or EvtxECmd (Eric Zimmerman) or Chainsaw/Hayabusa |
+| 🟡 Medium | No Event ID 4648 (logon with explicit credentials) detection — used for pass-the-hash and lateral movement indicator; current key ID list omits it | [IMPLEMENTABLE] — add 4648 to key_ids array + grep logic |
+| 🟡 Medium | No Event ID 4672 (special privileges assigned) detection — administrative access indicator; present in professional event ID lists | [IMPLEMENTABLE] — add 4672 to key_ids array + grep logic |
+| 🟡 Medium | No Sysmon event integration — Sysmon Event IDs 1 (process create), 3 (network connect), 7 (image load), 8 (CreateRemoteThread), 10 (process access), 11 (file create), 12/13 (registry), 15 (file create stream hash) are high-value for threat detection | [NEEDS_TOOL] — Sysmon config knowledge + Event ID mapping; evtx_dump can parse Sysmon channels |
+| 🟡 Medium | No registry/plastic activity monitoring event detection — Event ID 4657 (registry value modified), 4658 (handle closed), 4660 (object deleted), 4662 (object access) are useful for registry tampering and object access tracking | [IMPLEMENTABLE] — add to key_ids + dump analysis grep |
+| 🟢 Low | Heuristic hex matching for Event IDs in raw binary is noisy on large files — false positives from arbitrary 4-byte patterns matching Event ID hex values | [IMPLEMENTABLE] — add count threshold tuning + channel-context validation (only count if near channel name strings) |
+| 🟢 Low | No channel-based filtering — events from different channels (Security, System, PowerShell, Sysmon, Microsoft-Windows-Security-Audit-4670) have different significance; current analysis lumps all events together | [IMPLEMENTABLE] — parse channel from JSONL/XML dump, report findings per-channel |
+
+---
+
+## 10. memory.sh — Memory Dump Forensics
+
+| Severity | Gap | Tag |
+|---|---|---|
+| 🔴 High | Volatility 3 dependency for all memory analysis — pure bash cannot parse memory dump structures (EPROCESS, VAD, VAD root, module lists, network socket structures); Volatility is the industry standard framework | [NEEDS_TOOL] — Volatility 3 (Python) or Volatility 2; no pure-bash alternative exists for meaningful memory forensics |
+| 🟡 Medium | No YARA scanning of process memory ranges — YARA rules on dumped process memory or full image catch known malware patterns in memory; professional workflows run yara against memory dumps | [NEEDS_TOOL] — yara binary + rules; can be run on Volatility dumped process files |
+| 🟡 Medium | No bulk_extractor analysis — bulk_extractor extracts emails, URLs, credit card numbers, and other structured data from raw memory dumps without structure parsing | [NEEDS_TOOL] — bulk_extractor binary |
+| 🟡 Medium | No process hollowing/process injection depth beyond malfind — malfind detects RWX pages and unbacked memory; professional workflows also check for NtUnmapViewOfSection signatures, section mismatch between on-disk and in-memory, and PEB/NtHeader comparison | [NEEDS_TOOL] — Volatility plugins (malfind is primary); advanced hollowing detection needs custom plugin or pe-extraction + comparison |
+| 🟡 Medium | No DKOM (Direct Kernel Object Manipulation) detection — rootkits that unlink processes from ActiveProcessLinks are invisible to pslist but visible to psscan; professional workflows compare pslist vs psscan to find unlinked processes | [IMPLEMENTABLE] — Volatility pslist + psscan both needed; bash can compare outputs to flag processes in psscan not in pslist |
+| 🟢 Low | No command history extraction from memory (cmdline + conhost history buffers) — cmdline plugin extracts process command lines; console host history buffers in memory may contain cleared bash/PowerShell history | [IMPLEMENTABLE] — Volatility cmdline plugin output + strings/grep for history patterns |
+| 🟢 Low | No LSASS credential dump detection — mimikatz-style credential extraction leaves traces in LSASS memory; professional workflows scan for clear-text credentials in LSASS process memory | [NEEDS_TOOL] — Volatility hashdump plugin + manual inspection; or specialized mimikatz-detection YARA rules |
+
+---
+
+## 11. git.sh — Git Repository Forensics
+
+| Severity | Gap | Tag |
+|---|---|---|
+| 🔴 High | Git dependency — all Git forensics requires git binary (rev-list, cat-file, fsck, diff, ls-tree, show). Without git installed, the playbook is non-functional. This is a fundamental tool requirement, not a gap per se | [NEEDS_TOOL] — git binary (expected on any dev system) |
+| 🟡 Medium | No git-filter-repo / git filter-branch history rewriting detection — professional Git forensics checks for evidence of history rewriting: orphaned refs, abrupt commit count drops, rewritten commit hashes, dangling objects from removed sensitive data. Current playbook detects dangling objects but doesn't specifically identify rewriting patterns | [IMPLEMENTABLE] — compare commit graph continuity, check for orphaned ref patterns, analyze commit message keywords (forcepush, filter-branch, rebase, amend) |
+| 🟡 Medium | No submodule forensics — Git submodules are separate repositories embedded in the tree; they can contain independent sensitive history, and their .gitmodules + submodule commits are often overlooked | [IMPLEMENTABLE] — detect .gitmodules file, extract submodule paths + commits, flag submodules pointing to external URIs or containing sensitive content |
+| 🟡 Medium | No packed-refs depth analysis — packed-refs can contain stale/deleted branch refs that are not in loose refs; professional workflows enumerate packed-refs for ghost branches | [IMPLEMENTABLE] — parse .git/packed-refs directly; already partially covered by ref enumeration |
+| 🟢 Low | No blob type identification beyond file command — large blobs may be binaries, media, or archives; identifying blob content type helps prioritize which blobs to extract for juicy scanning | [IMPLEMENTABLE] — file + magic check on extracted blobs; already partially done |
+| 🟢 Low | No Git LFS object forensics — Git LFS stores large files outside the normal object store; LFS pointer files in history are small text files pointing to external LFS storage; orphaned LFS objects may contain evidence | [IMPLEMENTABLE] — detect Git LFS pointer files (oid sha256 + size), flag LFS-tracked files in history, note that actual LFS blob content requires LFS server access |
+
+---
+
+## 12. ntfs.sh — NTFS Filesystem Examination
+
+| Severity | Gap | Tag |
+|---|---|---|
+| 🔴 High | Full MFT parsing beyond TSK fls/istat — TSK gives inode-level metadata but does not parse individual MFT file records (resident vs non-resident attributes, data runs, index entries, $EA/$LOF attributes). Professional NTFS forensics parses MFT records for hidden data in unused attributes | [NEEDS_TOOL] — MFTECmd (Eric Zimmerman), dtTemplate, or custom MFT parser |
+| 🔴 High | USN Journal full parsing — USN journal records every file operation (create, modify, rename, delete, security change) with timestamps and file reference; TSK detects its presence but does not parse USN records. Professional workflows parse USN for operation timeline | [NEEDS_TOOL] — MFTECmd USN parsing, or USN Journal parser; circular buffer structure requires dedicated parsing |
+| 🟡 Medium | $LogFile full parsing (LSN records, redo/undo operations, transaction reconstruction) — current playbook detects RCRD magic and greps for operation signatures; full parsing reconstructs file states that no longer exist on disk | [NEEDS_TOOL] — LogFileParser (jschicht), MFTECmd, or VortexMFTPlus |
+| 🟡 Medium | $MFT entry content parsing for hidden data in slack/unused attribute space — MFT records have fixed 1024-byte size; unused portions of file records can hide data; professional workflows scan MFT record slack | [NEEDS_TOOL] — MFT record-level parser; bash can detect record size anomalies via istat but cannot parse individual attributes |
+| 🟢 Low | NTFS $Bitmap analysis for unallocated cluster ranges — $Bitmap tracks cluster allocation; analyzing it reveals allocation patterns and hidden partition potential | [NEEDS_TOOL] — specialized NTFS parser; TSK fsstat gives limited bitmap info |
+| 🟢 Low | NTFS $Secure stream analysis — $Secure stream holds shared security descriptors; tampering or unusual entries can indicate anti-forensics | [NEEDS_TOOL] — MFT-level parser with $Secure stream handling |
+
+---
+
+## 13. database.sh — SQLite Database Forensics
+
+| Severity | Gap | Tag |
+|---|---|---|
+| 🔴 High | Full WAL frame parsing — WAL files hold new/modified pages before checkpoint; each frame has a commit sequence number but no wall-clock timestamp; reconstructing transaction order requires frame sequence parsing. Bash cannot parse WAL frame headers meaningfully | [NEEDS_TOOL] — Belkasoft X, sqlite-forensic, sqlite4n6, or custom WAL frame parser |
+| 🔴 High | Freelist leaf page walking — freelist trunk pages point to leaf pages holding deleted content; walking leaf pages and extracting old row content requires btree page structure parsing. Header detection exists but content recovery is not implemented | [NEEDS_TOOL] — SQLite forensic parser that walks freelist; bash cannot parse btree page structures |
+| 🟡 Medium | SQLite .recover-based recovery — sqlite3 .recover command can reconstruct a database from corrupt/truncated files; current playbook reports truncation but does not attempt recovery | [NEEDS_TOOL] — sqlite3 CLI with .recover (built-in but needs sqlite3 binary) |
+| 🟡 Medium | Deleted record recovery from unallocated pages — deleted rows leave data in unallocated pages until reused; forensic parsers can extract row remnants from unallocated space | [NEEDS_TOOL] — forensic SQLite parser; bash strings scanning catches some but is unstructured |
+| 🟢 Low | SQLCipher detection depth — current detection is reserved bytes + header text grep; stronger detection includes page size anomaly, schema cookie patterns, and encryption header structure | [IMPLEMENTABLE] — extend header parsing with additional structural indicators |
+| 🟢 Low | WAL mode confirmation via journal_mode pragma — SHM file presence confirms WAL mode was active; journal_mode can also be checked in database header or via recovery tools | [IMPLEMENTABLE] — SHM detection already implemented; add note about WAL mode confirmation |
+
+---
+
+## 14. audio.sh — Audio Forensics
+
+| Severity | Gap | Tag |
+|---|---|---|
+| 🔴 High | ffprobe dependency for container/codec analysis — pure bash cannot parse audio container formats (MP3 frames, FLAC blocks, WAV RIFF, AAC ADTS, OGG pages) for stream enumeration, codec detection, duration, bitrate | [NEEDS_TOOL] — ffprobe (ffmpeg) binary |
+| 🔴 High | exiftool dependency for metadata tag extraction — ID3v1/v2, Vorbis comments, FLAC metadata, APE tags require format-aware parsing | [NEEDS_TOOL] — exiftool binary |
+| 🔴 High | binwalk dependency for embedded data signature scanning — fast native scan exists but comprehensive signature detection needs binwalk | [NEEDS_TOOL] — binwalk binary |
+| 🟡 Medium | No audio steganography detection (LSB encoding, phase coding, echo hiding, spread spectrum) — audio stego is fundamentally different from image stego; professional tools analyze phase, frequency, and statistical anomalies | [NEEDS_TOOL] — stegdetect, audioseg, or custom DSP analysis; no pure bash solution |
+| 🟡 Medium | No spectral analysis for hidden data — FFT-based analysis can reveal frequency-domain hidden data, DTMF tones, or modem-like encoding in audio | [NEEDS_TOOL] — sox + fft tools, or Python SciPy; bash cannot do FFT |
+| 🟢 Low | No covert channel detection in audio — audio files can encode data via sample timing, amplitude modulation, or frequency shifts; CTF challenges use these techniques | [NEEDS_TOOL] — specialized stego tools; partial detection via strings + appended data check is bash-able |
+| ✅ Done | No FLAC/APE/AAC format-specific integrity checks — current format-specific checks only cover WAV and MP3; other formats have unique structural markers | [IMPLEMENTABLE] — add format magic checks for FLAC (fLaC), APE (APEv2), AAC (ADTS syncword) via xxd/dd | **IMPLEMENTED in 25caa2f**: `_audio_check_flac` (fLaC magic + STREAMINFO block + Vorbis comment scan + tail signatures), `_audio_check_ape` (MAC magic + MP+ header marker + sample rate/channel/BPS parse from offsets 64-70 + tail signatures), `_audio_check_aac` (ADTS syncword 0xFFF first-byte validation + second-byte top-3-bits ADTS vs ADIF distinction + profile/frequency/channel config extraction + non-AAC tail signatures) |
+
+---
+
+## 15. video.sh — Video Forensics
+
+| Severity | Gap | Tag |
+|---|---|---|
+| 🔴 High | ffprobe dependency for container/stream analysis — pure bash cannot parse ISO-BMFF (MP4/MOV), Matroska/WebM, AVI, MKV structures for stream enumeration, codec detection, duration, bitrate | [NEEDS_TOOL] — ffprobe (ffmpeg) binary |
+| 🔴 High | ffmpeg dependency for keyframe extraction and subtitle/attachment stream extraction — keyframe extraction (I-frames) and subtitle decode require codec-aware decoding | [NEEDS_TOOL] — ffmpeg binary |
+| 🟡 Medium | No frame-by-frame steganalysis — individual video frames can contain steganographic data; professional workflows extract all frames and run image stego tools on each | [NEEDS_TOOL] — ffmpeg frame extraction + zsteg/steghide per frame; bash orchestration possible but tools are external |
+| 🟡 Medium | No audio track steganography analysis — video audio tracks can contain audio stego (LSB, phase coding, echo hiding) independent of video | [NEEDS_TOOL] — extract audio track via ffmpeg, then audio stego tools |
+| ✅ Done | No timeline/anomaly detection on keyframe intervals — unusual keyframe spacing (GOP size) can indicate frame modification or insertion; professional workflows analyze keyframe timing patterns | [IMPLEMENTABLE] — ffprobe frame timestamps → bash interval histogram; detect anomalies | **IMPLEMENTED in caa14b4**: `_video_check_keyframe_intervals` — ffprobe show_frames PTS extraction + IQR-gated outlier detection (>1.5×IQR from Q3/Q1) for anomalous inter-keyframe spacing |
+| ✅ Done | No covert data in subtitle formatting — subtitles can hide data in formatting (colors, positions, timing), zero-width characters, or karaoke-style timing tags | [IMPLEMENTABLE] — after subtitle extraction, strings + grep for hidden patterns; unicode analysis for zero-width chars is bash-able | **IMPLEMENTED in caa14b4**: `_video_check_subtitle_covert` — zero-width Unicode detection (U+200B/ZWSP, U+200C/ZWNJ, U+200D/ZWJ, U+FEFF/BOM, U+2060, U+00AD) + high-entropy text detection (>5.0 bits/char, awk-based, no bc) + unusual cue timing patterns (<0.1s or >300s) |
+| 🟢 Low | No attachment stream type identification depth — attachments extracted but type identification via magic is basic; some attachments are executable/carrier files | [IMPLEMENTABLE] — file + magic check on extracted attachments; already partially done |
+
+---
+
+## 16. ext.sh — EXT (ext2/ext3/ext4) Linux Filesystem
+
+| Severity | Gap | Tag |
+|---|---|---|
+| 🔴 High | TSK dependency (fls, fsstat, icat, istat, blkls, blkcat) — pure bash cannot parse ext2/3/4 filesystem structures (superblock, inode tables, directory entries, journal blocks, extent trees); TSK is the standard Linux filesystem parser | [NEEDS_TOOL] — TSK (Sleuth Kit) binaries: fls, fsstat, icat, istat, blkls, blkcat, tsk_recover |
+| 🔴 High | debugfs dependency for orphaned inode recovery (lsdel) — debugfs queries the filesystem journal's deleted-inode list; bash cannot access this without debugfs | [NEEDS_TOOL] — debugfs (e2fsprogs) binary |
+| 🟡 Medium | No ext4 extent tree parsing for deleted file block-chain recovery — ext4 uses extent trees (not direct/indirect block pointers); deleted file data recovery by walking block pointers is not possible; extent tree parsing or orphan recovery is required | [NEEDS_TOOL] — ext4magic, ext4tfmalloc, or custom jbd2/extent parser; bash cannot parse extent trees |
+| 🟡 Medium | No ext3/ext4 journal (jbd2) transaction history parsing — journal blocks hold inode creation/deletion/rename events even when inode entries are zeroed; parsing jbd2 transactions gives pre-deletion file state | [NEEDS_TOOL] — ext4magic, jbd2 parser, or custom journal walker |
+| 🟢 Low | No inode checksum verification for corruption detection — ext4 inodes have checksums (if metadata checksums enabled); verifying inode checksums detects corruption vs tampering | [NEEDS_TOOL] — fsck.ext4 or custom inode parser; bash cannot compute ext4 inode checksums |
+| 🟢 Low | No directory entry hashing (htree) analysis — ext4 uses htree (hashed b-tree) for large directories; analyzing htree structure reveals directory entry organization and potential hidden entries | [NEEDS_TOOL] — specialized ext4 parser; TSK handles htree via fls but doesn't expose htree structure |
+
+---
+
+## 17. disk.sh — Disk Image Analysis
+
+| Severity | Gap | Tag |
+|---|---|---|
+| 🔴 High | TSK dependency (fls, fsstat, icat, istat, blkls, blkcat, tsk_recover, mmls) — disk image analysis at the filesystem level requires TSK for partition detection, file listing, content extraction, and recovery; pure bash cannot parse filesystem structures | [NEEDS_TOOL] — TSK (Sleuth Kit) binaries |
+| 🔴 High | sgdisk/fdisk/mmls dependency for partition table analysis — GPT/MBR partition table parsing requires these tools; bash cannot parse partition table binary structures | [NEEDS_TOOL] — sgdisk, fdisk, or mmls (TSK); mmls is the forensic standard |
+| 🔴 High | foremost dependency for signature-based file carving — foremost/photorec carve files by header/footer signatures from raw disk bytes; catches fragments that TSK metadata recovery misses | [NEEDS_TOOL] — foremost or photorec binary |
+| 🟡 Medium | No VHD/VHDX footer analysis — VHD/VHDX images have footer structures with creation time, host IP, and connection info; detecting and parsing these gives acquisition context | [IMPLEMENTABLE] — VHD footer is at end of file (512 bytes for VHD, specific offset for VHDX); parse via dd + xxd for basic fields |
+| 🟡 Medium | No QCOW2 backing file chain analysis — QCOW2 images can chain to backing files; analyzing the chain reveals image provenance and potential hidden layers | [NEEDS_TOOL] — qemu-img info provides chain; bash can detect QCOW2 magic and read backing file path from header |
+| 🟡 Medium | No E01/AFF embedded metadata extraction — E01 (Expert Witness) and AFF (Advanced Forensic) formats embed case metadata, acquisition timestamps, examiner info, and hash values in headers; parsing these gives chain-of-custody context | [NEEDS_TOOL] — ewf-tools (ewfverify, ewfimg) or afflib-tools; bash can detect magic but not parse embedded metadata |
+| 🟢 Low | No GPT backup header verification depth — GPT has primary header at LBA 1 and backup at last LBA; comparing them detects GPT corruption/tampering; current sgdisk -v check is basic | [IMPLEMENTABLE] — read GPT backup header via dd at last sectors, compare with primary; sgdisk already does this |
+| 🟢 Low | No raw image integrity verification (hash comparison against acquisition record) — disk images should have acquisition hash recorded; verifying image hash against acquisition record detects post-acquisition tampering | [IMPLEMENTABLE] — sha256 calculation exists; compare against documented acquisition hash if available |
+
+---
+
+## Summary Counts
+
+| Tag | Count |
+|---|---|
+| 🔴 High severity gaps | 9 |
+| 🟡 Medium severity gaps | 32 |
+| 🟢 Low severity gaps | 24 |
+| ✅ Done (implemented) | 9 |
+| **Total gaps** | **65** |
+| [IMPLEMENTABLE] (bash) | ~38 |
+| [NEEDS_TOOL] (external binary) | ~27 |
+
+## Implementation Progress
+
+| # | Playbook | Status | Commit |
+|---|---|---|---|
+| 1 | database.sh | ✅ Improved | 3b42082 |
+| 2 | ext.sh | ✅ Improved | 3b42082 |
+| 3 | ntfs.sh | ✅ Improved | 3b42082 |
+| 4 | video.sh | ✅ Improved | caa14b4 |
+| 5 | audio.sh | ✅ Improved | 25caa2f |
+|| 6 | archive.sh | ✅ Improved | 27d1366 |
+|| 7 | document.sh | ✅ Improved | 29c6b72 |
+|| 8 | executable.sh | ✅ Improved | cb00360 |
+
+## Common Recurring Tool Dependencies
+
+These tools appear as fundamental dependencies across multiple playbooks:
+
+| Tool | Used by | Purpose |
+|---|---|---|
+| **TSK (Sleuth Kit)** — fls, fsstat, icat, istat, blkls, blkcat, tsk_recover, mmls | windows.sh, ntfs.sh, ext.sh, disk.sh, linux.sh | Filesystem traversal, content extraction, partition detection |
+| **Volatility 3** | memory.sh | Memory dump structure parsing |
+| **evtx_dump / EvtxECmd** | evtx.sh, windows.sh | Windows EVTX event log parsing |
+| **PECmd, AmcacheParser, AppCompatCacheParser, RECmd, SBECmd, JLECmd, LECmd, SrumECmd** | windows.sh | Windows artifact parsing (Eric Zimmerman tools) |
+| **binwalk** | image.sh, audio.sh, archive.sh, video.sh | Embedded data signature scanning |
+| **ffprobe / ffmpeg** | audio.sh, video.sh | Audio/video container and stream analysis |
+| **exiftool** | image.sh, audio.sh, video.sh | Metadata extraction |
+| **zsteg / steghide / stegseek** | image.sh | Steganography detection/extraction |
+| **git** | git.sh | Git repository forensics |
+| **tshark** | pcap.sh | PCAP protocol dissection |
+| **yara** | executable.sh, memory.sh | Pattern-based malware detection |
+| **debugfs** | ext.sh | EXT filesystem orphan recovery |
+| **foremost** | disk.sh | Signature-based file carving |
+| **objdump / readelf** | executable.sh | PE/ELF structure analysis |
+
+---
+
+*Assessment complete. All 17 playbooks evaluated.*
