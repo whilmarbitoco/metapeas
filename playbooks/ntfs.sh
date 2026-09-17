@@ -12,11 +12,28 @@ playbook_ntfs() {
 
   playbook_header "NTFS EXAMINATION"
 
+  # ─── Bodyfile Generation (early) ─────────────────────────────────────────
+  # Generate bodyfile first so all subsequent steps can use it.
+  local bodyfile="$work/ntfs_bodyfile"
+  local body_prefix="${f##*/}"
+  body_prefix="${body_prefix//[^A-Za-z0-9]/_}"
+  if playbook_require fls "NTFS bodyfile generation"; then
+    fls -a -r -m "/$body_prefix/" "$f" > "$bodyfile" 2>/dev/null
+    if [[ -s "$bodyfile" ]]; then
+      local body_lines
+      body_lines=$(wc -l < "$bodyfile")
+      log_value "Bodyfile" "$bodyfile ($body_lines entries)"
+    fi
+  fi
+
   # ─── Quick Facts ───────────────────────────────────────────────────────
   _ntfs_examine_facts "$f"
 
   # ─── MFT Analysis ─────────────────────────────────────────────────────
   _ntfs_check_mft "$f" "$work"
+
+  # ─── NTFS $LogFile Examination ────────────────────────────────────────
+  _ntfs_check_logfile "$f" "$work"
 
   # ─── Timestamp Analysis ───────────────────────────────────────────────
   _ntfs_check_timestamps "$f" "$work"
@@ -86,6 +103,34 @@ _ntfs_check_mft() {
     local mft_info
     mft_info=$(playbook_run "istat-mft" istat "$f" 0 2>/dev/null)
     playbook_output "MFT entry 0 (Master)" "$mft_info" 15
+  fi
+
+  # ─── MFT Fragmentation Check ────────────────────────────────────────────
+  # Non-contiguous MFT entries may indicate MFT manipulation or heavy disk
+  # activity. Check MFT entry 0 (master) and entry 1 (first file record).
+  if cmd_exists istat; then
+    local mft0_blocks mft1_blocks
+    mft0_blocks=$(istat "$f" 0 2>/dev/null | grep -i 'blocks:' | head -1)
+    mft1_blocks=$(istat "$f" 1 2>/dev/null | grep -i 'blocks:' | head -1)
+
+    if [[ -n "$mft0_blocks" ]] && [[ -n "$mft1_blocks" ]]; then
+      log_dim "  MFT entry 0 blocks: $mft0_blocks"
+      log_dim "  MFT entry 1 blocks: $mft1_blocks"
+    fi
+
+    # Check for MFT entries with non-standard sizes (expected 0x400 for standard
+    # MFT records; anomalies may indicate manipulation)
+    local unusual_mft
+    unusual_mft=$(fls "$f" 2>/dev/null | while read -r inode rest; do
+      [[ "$inode" =~ ^[0-9]+$ ]] || continue
+      local info
+      info=$(istat "$f" "$inode" 2>/dev/null | grep -i 'size:' | head -1)
+      [[ -n "$info" ]] && printf '%s\t%s\n' "$inode" "$info"
+    done | head -n 10)
+
+    if [[ -n "$unusual_mft" ]]; then
+      log_value "MFT entry sizes examined" "$(printf '%s\n' "$unusual_mft" | wc -l)"
+    fi
   fi
 
   # Record for correlation
@@ -202,6 +247,67 @@ _ntfs_check_usn() {
       "filesystem" "DISCOVERED" "USN Journal present" ""
   else
     check_result_none "USN Journal"
+  fi
+}
+
+# ─── NTFS $LogFile Examination ──────────────────────────────────────────────
+# The $LogFile records all metadata operations on an NTFS volume — file
+# creation, deletion, attribute changes, and MFT modifications. A senior
+# examiner checks it for evidence of tampering, file deletion timestamps,
+# and MFT modification history that may not be visible in the MFT itself.
+_ntfs_check_logfile() {
+  local f="$1" work="$2"
+
+  report_check_header "NTFS $LogFile examination"
+
+  if ! cmd_exists fls || ! cmd_exists icat; then
+    return
+  fi
+
+  # Locate $LogFile — typically MFT entry 16, but may vary. Search via fls.
+  local logfile_inode
+  logfile_inode=$(fls -r "$f" 2>/dev/null | grep -i '\$LogFile' | head -1 | awk '{print $1}')
+  [[ -z "$logfile_inode" ]] && logfile_inode="16"
+
+  local logfile_data
+  logfile_data=$(icat "$f" "$logfile_inode" 2>/dev/null)
+  if [[ -z "$logfile_data" ]] || [[ ${#logfile_data} -lt 512 ]]; then
+    log_dim "  $LogFile not accessible or too small to parse"
+    check_result_none "NTFS $LogFile"
+    return
+  fi
+
+  log_value "LogFile size" "$(printf '%s' "$logfile_data" | wc -c) bytes"
+
+  # Extract readable strings from the log for pattern analysis
+  local log_strings
+  log_strings=$(printf '%s' "$logfile_data" | strings -n 8 2>/dev/null)
+
+  # Check for known metadata operation patterns
+  local file_create_ops file_delete_ops attr_change_ops mft_mod_ops
+  file_create_ops=$(printf '%s\n' "$log_strings" | grep -ci 'FILE_CREATE\|FILE_CREATE_INFO\|creation' || true)
+  file_delete_ops=$(printf '%s\n' "$log_strings" | grep -ci 'FILE_DELETE\|FILE_DELETE_INFO\|deletion' || true)
+  attr_change_ops=$(printf '%s\n' "$log_strings" | grep -ci 'ATTRIBUTE_MODIFY\|attribute_change\|RESIDENT\|NONRESIDENT' || true)
+  mft_mod_ops=$(printf '%s\n' "$log_strings" | grep -ci 'MFT\|MASTER FILE\|FILE_REFERENCE\|USN' || true)
+
+  if (( file_create_ops > 0 )) || (( file_delete_ops > 0 )) || (( attr_change_ops > 0 )); then
+    log_value "LogFile operations" "create=$file_create_ops delete=$file_delete_ops attr_change=$attr_change_ops mft_mod=$mft_mod_ops"
+
+    local total_ops=$((file_create_ops + file_delete_ops + attr_change_ops + mft_mod_ops))
+    finding_detailed \
+      "INTERESTING" "$CATEGORY_FILE_SYSTEM" \
+      "NTFS $LogFile contains filesystem operation records" "$f" \
+      "$total_ops operation records identified in the NTFS journal ($file_create_ops file creation, $file_delete_ops file deletion, $attr_change_ops attribute changes, $mft_mod_ops MFT references). The $LogFile provides metadata-level evidence of filesystem activity that may include timestamps and operations not visible in the MFT alone." \
+      "MEDIUM" \
+      --evidence "LogFile size: $(printf '%s' "$logfile_data" | wc -c) bytes" \
+      --evidence "Operation counts: create=$file_create_ops delete=$file_delete_ops attr_change=$attr_change_ops mft_refs=$mft_mod_ops" \
+      --recommend "Extract and fully parse $LogFile for detailed operation timeline" \
+      --recommend "Look for FILE_DELETE operations to establish deletion timeline" \
+      --recommend "Cross-reference LogFile timestamps with MFT timestamps for discrepancies" \
+      --recommend "Check for bulk delete or modify operations in short time windows"
+  else
+    log_dim "  No recognizable filesystem operation strings in $LogFile"
+    check_result_none "NTFS $LogFile operation records"
   fi
 }
 

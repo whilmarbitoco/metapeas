@@ -564,3 +564,30 @@ clamp() {
   (( val > max )) && val=$max
   echo "$val"
 }
+
+# ─── Encryption Container Detection ─────────────────────────────────────────
+# Scans the first 1MB of a disk image for known encryption signatures.
+# Returns the detected encryption type, or empty string if none found.
+check_encryption_magic() {
+  local f="$1" sample magic=""
+  [[ ! -r "$f" ]] && return
+  [[ $(size_bytes "$f" 2>/dev/null || echo 0) -lt 512 ]] && return
+
+  sample=$(dd if="$f" bs=1M count=1 2>/dev/null | xxd -p -l 1048576 2>/dev/null)
+
+  # BitLocker FVE (Full Volume Encryption)
+  if printf '%s' "$sample" | grep -q '424c4b45'; then
+    magic="BitLocker (FVE)"
+  # LUKS
+  elif printf '%s' "$sample" | grep -q '4c554b53babb'; then
+    magic="LUKS"
+  # VeraCrypt
+  elif printf '%s' "$sample" | grep -q '56455241'; then
+    magic="VeraCrypt"
+  # TrueCrypt
+  elif printf '%s' "$sample" | grep -q '54525545'; then
+    magic="TrueCrypt"
+  fi
+
+  printf '%s' "$magic"
+}

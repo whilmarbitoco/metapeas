@@ -6,12 +6,13 @@
 set -uo pipefail
 
 APT_PKGS=(
-  tshark wireshark-common sleuthkit foremost pngcheck
+  tshark wireshark-common sleuthkit foremost testdisk photorec
   p7zip-full unrar-free ffmpeg mediainfo poppler-utils
   exiftool binwalk steghide
   ntfs-3g e2fsprogs gdisk qemu-utils testdisk
   file unzip tar util-linux xz-utils bzip2 gzip
   jq libxml2-utils gcc make python3-pip pipx ruby ruby-dev
+  libewf-tools
 )
 
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -101,7 +102,7 @@ echo "=== Still missing (checked against playbook requirements) ==="
 MISSING=0
 for tool in binwalk exiftool tshark capinfos fls mmls fsstat istat icat tsk_recover \
             sgdisk fdisk oleid unrar 7z pngcheck zsteg steghide stegseek \
-            foremost ffprobe pdfinfo pdftotext objdump mediainfo jq; do
+            foremost blkls blkcat dstat ewfmount img_stat photorec jq; do
   if ! have "$tool"; then
     printf '  - %s\n' "$tool"
     MISSING=1

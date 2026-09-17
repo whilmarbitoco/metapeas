@@ -64,7 +64,7 @@ metapeas --no-recurse <artifact>
 
 ## Supported playbooks
 
-- **Disk images / filesystems** — partition analysis, NTFS (MFT, USN, ADS, timestamps, Recycle Bin), deleted data recovery
+- **Disk images / filesystems** — partition analysis, GPT integrity validation, overlapping/hidden partition detection, filesystem metadata extraction, bodyfile generation, MAC timeline + timestomping detection, deleted data recovery (TSK + signature carving via foremost), slack space examination, encryption container detection (BitLocker, LUKS, VeraCrypt, TrueCrypt), NTFS (MFT, $LogFile, USN, ADS, timestamps, Recycle Bin), disk wiping/ransomware artifact detection, unallocated space carving
 - **Windows artifacts** — Prefetch, Amcache, Shimcache, Event Logs (EVTX), Registry (Run keys, services), LNK, Jump Lists, Browser history, SRUM
 - **Linux filesystem** — auth logs, cron, systemd, SSH, shell history, persistence mechanisms
 - **Text / system logs** — syslog, Apache/Nginx, JSON/CSV logs, SSH brute-force, sudo abuse, suspicious curl/wget, service tampering, sensitive file access
@@ -82,7 +82,7 @@ metapeas --no-recurse <artifact>
 
 **Core:** `file`, `sha256sum`, `find`, `awk`, `grep`, `sed`, `stat`, `xxd`, `dd`
 
-**Disk:** `mmls`, `fsstat`, `fls`, `fdisk`, `sgdisk`, `tsk_recover`, `istat`, `icat`
+**Disk:** `mmls`, `fsstat`, `fls`, `fdisk`, `sgdisk`, `tsk_recover`, `istat`, `icat`, `blkls`, `blkcat`, `dstat`, `foremost`, `ewfmount`, `img_stat`
 
 **Network:** `tshark`, `capinfos`
 
