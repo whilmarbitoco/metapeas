@@ -368,8 +368,749 @@ _memory_check_cmdscan() {
   fi
 }
 
+# ─── Process Extensions ──────────────────────────────────────────────
+
+_memory_check_psscan() {
+  local f="$1" vol="$2"
+  report_check_header "Hidden process detection (Pool Scan)"
+  
+  local psscan=""
+  psscan=$(_memory_run_plugin "$vol" "$f" "windows.psscan" "vol windows.psscan" 200)
+  if [[ -n "$psscan" ]]; then
+    playbook_output "windows.psscan" "$psscan" 100
+    
+    local psscan_pids
+    psscan_pids=$(printf '%s\n' "$psscan" | grep -i "PID:" | sed 's/.*PID: *\([0-9]*\).*/\1/' | sort -n | uniq)
+    
+    local orphan_pids
+    orphan_pids=$(printf '%s\n' "$psscan" | grep -iE "PID:|Offset:" | grep -v "Image:" | sed 's/.*PID: *\([0-9]*\).*/\1/' | sort -n | uniq)
+    if [[ -n "$orphan_pids" ]]; then
+      local pslist_pids
+      pslist_pids=$(_memory_run_plugin "$vol" "$f" "windows.pslist" "vol windows.pslist" 100 2>/dev/null | grep -i "PID:" | sed 's/.*PID: *\([0-9]*\).*/\1/' | sort -n | uniq)
+      if [[ -n "$pslist_pids" ]]; then
+        local hidden_pids
+        hidden_pids=$(comm -23 <(echo "$psscan_pids" | tr ' ' '\n' | sort -n) <(echo "$pslist_pids" | tr ' ' '\n' | sort -n) 2>/dev/null)
+        if [[ -n "$hidden_pids" ]]; then
+          finding_detailed "HIGH" "$CATEGORY_HIDDEN_DATA" \
+            "Potentially hidden processes detected (psscan vs pslist mismatch)" \
+            "$f" \
+            "Pool scan found $(echo "$hidden_pids" | wc -l) process(es) not in the EPROCESS linked list — possible DKOM or unlinked processes." \
+            "HIGH" \
+            --evidence "$(echo "$hidden_pids" | tr '\n' ', ')" \
+            --recommend "Investigate each PID via malfind for code injection" \
+            --recommend "Check VAD info for memory-only malware" \
+            --recommend "Dump process memory for offline analysis if possible" \
+            --recommend "Compare with netscan for active network connections"
+        fi
+      fi
+    fi
+  else
+    check_result_none "Hidden process detection (psscan)"
+  fi
+}
+
+_memory_check_envars() {
+  local f="$1" vol="$2"
+  report_check_header "Process environment variables"
+  
+  local envars=""
+  envars=$(_memory_run_plugin "$vol" "$f" "windows.envars" "vol windows.envars" 150)
+  if [[ -n "$envars" ]]; then
+    playbook_output "windows.envars" "$envars" 100
+    
+    local suspicious_envs
+    suspicious_envs=$(printf '%s\n' "$envars" | grep -iE '(PATH=|TMP=|TEMP=|APPDATA=|LOCALAPPDATA=|HOMEPATH=|SYSTEMROOT=|windir=)' | head -n 40)
+    if [[ -n "$suspicious_envs" ]]; then
+      printf '%s\n' "$suspicious_envs" | while IFS= read -r line; do
+        if [[ "$line" =~ (TMP|TEMP)=([^[:space:]]*) ]]; then
+          local tmp_path="${BASH_REMATCH[2]}"
+          if [[ "$tmp_path" == *"Temp"* ]] || [[ "$tmp_path" == *"tmp"* ]]; then
+            :
+          fi
+        fi
+      done
+    fi
+    
+    local recon_envs
+    recon_envs=$(printf '%s\n' "$envars" | grep -iE '(whoami|ipconfig|hostname|systeminfo|userprofile|admin)' | head -n 20)
+    [[ -n "$recon_envs" ]] && playbook_output "Recon environment variables" "$recon_envs" 40
+  else
+    check_result_none "Environment variables"
+  fi
+}
+
+_memory_check_privileges() {
+  local f="$1" vol="$2"
+  report_check_header "Process privileges"
+  
+  local privs=""
+  privs=$(_memory_run_plugin "$vol" "$f" "windows.privileges" "vol windows.privileges" 120)
+  if [[ -n "$privs" ]]; then
+    playbook_output "windows.privileges" "$privs" 80
+    
+    local dangerous_privs
+    dangerous_privs=$(printf '%s\n' "$privs" | grep -iE '(SeDebugPrivilege|SeLoadDriverPrivilege|SeTcbPrivilege|SeBackupPrivilege|SeRestorePrivilege|SeTakeOwnershipPrivilege|SeDebug|SeImpersonatePrivilege)' | head -n 50)
+    if [[ -n "$dangerous_privs" ]]; then
+      finding_detailed "INTERESTING" "$CATEGORY_PRIVILEGE_ESCAL" \
+        "High-privilege tokens detected in memory" \
+        "$f" \
+        "Process(es) holding dangerous privileges detected: $(echo "$dangerous_privs" | head -n 5 | tr '\n' '; ')" \
+        "MEDIUM" \
+        --evidence "$(echo "$dangerous_privs" | head -n 10)" \
+        --recommend "Investigate processes holding SeDebugPrivilege (process injection vector)" \
+        --recommend "Check SeLoadDriverPrivilege holders (driver installation capability)" \
+        --recommend "Cross-reference with malfind for injected processes"
+    fi
+  else
+    check_result_none "Privileges"
+  fi
+}
+
+_memory_check_getsids() {
+  local f="$1" vol="$2"
+  report_check_header "Process SID analysis"
+  
+  local sids=""
+  sids=$(_memory_run_plugin "$vol" "$f" "windows.getsids" "vol windows.getsids" 120)
+  if [[ -n "$sids" ]]; then
+    playbook_output "windows.getsids" "$sids" 80
+    
+    local suspicious_sids
+    suspicious_sids=$(printf '%s\n' "$sids" | grep -iE '(SYSTEM|Administrators|Guest|Everyone|NULL|Authenticated Users)' | head -n 30)
+    if [[ -n "$suspicious_sids" ]]; then
+      playbook_output "Notable SIDs" "$suspicious_sids" 40
+    fi
+    
+    local raw_sids
+    raw_sids=$(printf '%s\n' "$sids" | grep -oE 'S-1-5-[0-9]+' | sort | uniq -c | sort -rn | head -n 15)
+    if [[ -n "$raw_sids" ]]; then
+      playbook_output "SID frequency counts" "$raw_sids" 30
+    fi
+  else
+    check_result_none "SID analysis"
+  fi
+}
+
+_memory_check_handles() {
+  local f="$1" vol="$2"
+  report_check_header "Open handles analysis"
+  
+  local handles=""
+  handles=$(_memory_run_plugin "$vol" "$f" "windows.handles" "vol windows.handles" 150)
+  if [[ -n "$handles" ]]; then
+    playbook_output "windows.handles" "$handles" 80
+    
+    local reg_handles
+    reg_handles=$(printf '%s\n' "$handles" | grep -iE '(REG|registry|CurrentControlSet|Software|SYSTEM|SAM|SECURITY)' | head -n 30)
+    if [[ -n "$reg_handles" ]]; then
+      playbook_output "Registry key handles" "$reg_handles" 40
+    fi
+    
+    local file_handles
+    file_handles=$(printf '%s\n' "$handles" | grep -iE '(File|section|mapping|mutex|event|thread|process)' | head -n 30)
+    if [[ -n "$file_handles" ]]; then
+      playbook_output "Notable object handles" "$file_handles" 30
+    fi
+    
+    local mut_handles
+    mut_handles=$(printf '%s\n' "$handles" | grep -iE '(Mutex|mutant|Mutant)' | head -n 20)
+    if [[ -n "$mut_handles" ]]; then
+      playbook_output "Mutex handles" "$mut_handles" 30
+    fi
+  else
+    check_result_none "Handle analysis"
+  fi
+}
+
+# ─── File & Memory Objects ────────────────────────────────────────────
+
+_memory_check_filescan() {
+  local f="$1" vol="$2"
+  report_check_header "File objects in memory"
+  
+  local filescan=""
+  filescan=$(_memory_run_plugin "$vol" "$f" "windows.filescan" "vol windows.filescan" 150)
+  if [[ -n "$filescan" ]]; then
+    playbook_output "windows.filescan" "$filescan" 80
+    
+    local suspicious_files
+    suspicious_files=$(printf '%s\n' "$filescan" | grep -iE '(Users/|AppData/|ProgramData/|Temp/|Downloads/|Public/|Desktop/)' | grep -ivE '(\.log$|\.tmp$|\.tld$|\.dat$)' | head -n 40)
+    if [[ -n "$suspicious_files" ]]; then
+      finding_detailed "INTERESTING" "$CATEGORY_FILE_SYSTEM" \
+        "File objects in user-writable paths" \
+        "$f" \
+        "Memory contains file references in user-writable directories — potential malware, downloads, or user data." \
+        "MEDIUM" \
+        --evidence "$(echo "$suspicious_files" | head -n 10)" \
+        --recommend "Cross-reference with malfind for injected code in these paths" \
+        --recommend "Check file timestamps in disk forensics for timeline" \
+        --recommend "Look for executable extensions (.exe, .dll, .bat, .ps1, .vbs) in these paths"
+    fi
+    
+    local exe_refs
+    exe_refs=$(printf '%s\n' "$filescan" | grep -iE '\.(exe|dll|bat|cmd|ps1|vbs|js|wsf|scr|hta)$' | head -n 20)
+    if [[ -n "$exe_refs" ]]; then
+      playbook_output "Executable file references" "$exe_refs" 40
+    fi
+  else
+    check_result_none "File objects in memory"
+  fi
+}
+
+_memory_check_vadinfo() {
+  local f="$1" vol="$2"
+  report_check_header "Virtual Address Descriptor (VAD) analysis"
+  
+  local vadinfo=""
+  vadinfo=$(_memory_run_plugin "$vol" "$f" "windows.vadinfo" "vol windows.vadinfo" 150)
+  if [[ -n "$vadinfo" ]]; then
+    playbook_output "windows.vadinfo" "$vadinfo" 60
+    
+    local RWX_vads
+    RWX_vads=$(printf '%s\n' "$vadinfo" | grep -iE '(PAGE_EXECUTE_READWRITE|PAGE_EXECUTE_WRITECOPY|RWX|EXECUTE_READWRITE)' | head -n 20)
+    if [[ -n "$RWX_vads" ]]; then
+      finding_detailed "HIGH" "$CATEGORY_EXECUTION" \
+        "RWX (Read-Write-Execute) memory regions detected" \
+        "$f" \
+        "VAD analysis found memory regions with PAGE_EXECUTE_READWRITE protection — common in process injection, shellcode, or unpackers." \
+        "HIGH" \
+        --evidence "$(echo "$RWX_vads" | head -n 10)" \
+        --recommend "Investigate RWX regions via malfind for injected code" \
+        --recommend "Cross-reference VAD ranges with process VAD bases" \
+        --recommend "Dump process memory ranges for offline analysis"
+    fi
+    
+    local private_exec
+    private_exec=$(printf '%s\n' "$vadinfo" | grep -iE '(Private|VAD|BaseAddress|Protection)' | grep -i 'EXECUTE' | head -n 20)
+    if [[ -n "$private_exec" ]]; then
+      playbook_output "Executable private VADs" "$private_exec" 30
+    fi
+  else
+    check_result_none "VAD analysis"
+  fi
+}
+
+_memory_check_yarascan() {
+  local f="$1" vol="$2"
+  report_check_header "YARA scanning"
+  
+  local yara_rules="${METAPEAS_RULES_DIR}/malware.yar"
+  if [[ ! -f "$yara_rules" ]] && [[ -n "$YARA_RULES_PATH" ]]; then
+    yara_rules="$YARA_RULES_PATH"
+  fi
+  
+  if [[ -f "$yara_rules" ]]; then
+    local yarascan=""
+    yarascan=$(_memory_run_plugin "$vol" "$f" "windows.yarascan" "vol windows.yarascan" 200)
+    if [[ -n "$yarascan" ]]; then
+      playbook_output "windows.yarascan" "$yarascan" 80
+      
+      local hits
+      hits=$(printf '%s\n' "$yarascan" | grep -iE 'rule|match|string|offset' | head -n 40)
+      if [[ -n "$hits" ]]; then
+        finding_detailed "HIGH" "$CATEGORY_EXECUTION" \
+          "YARA rule matches in memory" \
+          "$f" \
+          "YARA scanning found $(echo "$hits" | grep -cE 'rule' || echo 0) rule match(es) in memory — possible malware or known-bad artifacts." \
+          "HIGH" \
+          --evidence "$(echo "$hits" | head -n 15)" \
+          --recommend "Extract the matching memory regions for offline analysis" \
+          --recommend "Cross-reference with malfind process list" \
+          --recommend "Check process owning the matching memory region"
+      fi
+    else
+      check_result_none "YARA scanning"
+    fi
+  else
+    info "YARA rules not found — skipping YARA scan"
+    info "Place YARA rules at: $METAPEAS_RULES_DIR/malware.yar"
+    info "Or set YARA_RULES_PATH environment variable"
+    check_result_none "YARA scanning (no rules available)"
+  fi
+}
+
+# ─── Rootkit Detection ────────────────────────────────────────────────
+
+_memory_check_rootkit() {
+  local f="$1" vol="$2"
+  report_check_header "Rootkit detection (SSDT + Callbacks + DriverIRP)"
+  
+  _memory_check_ssdt "$f" "$vol"
+  _memory_check_callbacks "$f" "$vol"
+  _memory_check_driverirp "$f" "$vol"
+}
+
+_memory_check_ssdt() {
+  local f="$1" vol="$2"
+  report_check_header "System Service Descriptor Table (SSDT) hooks"
+  
+  local ssdt=""
+  ssdt=$(_memory_run_plugin "$vol" "$f" "windows.ssdt" "vol windows.ssdt" 120)
+  if [[ -n "$ssdt" ]]; then
+    playbook_output "windows.ssdt" "$ssdt" 80
+    
+    local unknown_hooks
+    unknown_hooks=$(printf '%s\n' "$ssdt" | grep -iE '(UNKNOWN|HOOKED|replaced|modified|patched)' | head -n 30)
+    if [[ -n "$unknown_hooks" ]]; then
+      local unknown_count
+      unknown_count=$(echo "$unknown_hooks" | wc -l)
+      finding_detailed "HIGH" "$CATEGORY_ANTI_FORENSICS" \
+        "SSDT hooks detected ($unknown_count entries)" \
+        "$f" \
+        "SSDT analysis found $unknown_count entries pointing to UNKNOWN modules — potential kernel rootkit, anti-virus hooking, or DKOM." \
+        "HIGH" \
+        --evidence "$(echo "$unknown_hooks" | head -n 10)" \
+        --recommend "Identify modules responsible for SSDT hooks" \
+        --recommend "Compare with known anti-virus driver signatures" \
+        --recommend "Check for unbacked kernel module allocation" \
+        --recommend "Analyze hook targets via volshell or kernel disassembly"
+    fi
+  else
+    check_result_none "SSDT analysis"
+  fi
+}
+
+_memory_check_callbacks() {
+  local f="$1" vol="$2"
+  report_check_header "Kernel callbacks"
+  
+  local callbacks=""
+  callbacks=$(_memory_run_plugin "$vol" "$f" "windows.callbacks" "vol windows.callbacks" 120)
+  if [[ -n "$callbacks" ]]; then
+    playbook_output "windows.callbacks" "$callbacks" 80
+    
+    local suspicious_callbacks
+    suspicious_callbacks=$(printf '%s\n' "$callbacks" | grep -iE '(UNKNOWN|unlinked|hidden|non-standard|not-in-module)' | head -n 30)
+    if [[ -n "$suspicious_callbacks" ]]; then
+      finding_detailed "HIGH" "$CATEGORY_ANTI_FORENSICS" \
+        "Suspicious kernel callbacks detected" \
+        "$f" \
+        "Kernel callback analysis found callbacks not associated with known modules — potential rootkit or monitor." \
+        "HIGH" \
+        --evidence "$(echo "$suspicious_callbacks" | head -n 10)" \
+        --recommend "Identify module owning each callback" \
+        --recommend "Check if callbacks target process creation (PsSetCreateProcessNotifyRoutine)" \
+        --recommend "Cross-reference with driver analysis for the callback module"
+    fi
+    
+    local callback_types
+    callback_types=$(printf '%s\n' "$callbacks" | grep -iE '(process|image|registry|thread|handle|object|load|unload)' | head -n 20)
+    if [[ -n "$callback_types" ]]; then
+      playbook_output "Callback types" "$callback_types" 30
+    fi
+  else
+    check_result_none "Kernel callbacks"
+  fi
+}
+
+_memory_check_driverirp() {
+  local f="$1" vol="$2"
+  report_check_header "Driver IRP hook detection"
+  
+  local driverirp=""
+  driverirp=$(_memory_run_plugin "$vol" "$f" "windows.driverirp" "vol windows.driverirp" 120)
+  if [[ -n "$driverirp" ]]; then
+    playbook_output "windows.driverirp" "$driverirp" 80
+    
+    local hooked_irp
+    hooked_irp=$(printf '%s\n' "$driverirp" | grep -iE '(HOOKED|modified|replaced|IRP_MJ_|dispatch)' | head -n 30)
+    if [[ -n "$hooked_irp" ]]; then
+      finding_detailed "HIGH" "$CATEGORY_ANTI_FORENSICS" \
+        "IRP hook modifications detected in drivers" \
+        "$f" \
+        "Driver IRP analysis found modified dispatch routines — potential file system filter, rootkit, or anti-virus hooking." \
+        "HIGH" \
+        --evidence "$(echo "$hooked_irp" | head -n 10)" \
+        --recommend "Examine the driver owning each modified IRP" \
+        --recommend "Check for known anti-virus driver signatures" \
+        --recommend "Analyze the IRP handler code for legitimate vs malicious intent"
+    fi
+  else
+    check_result_none "Driver IRP analysis"
+  fi
+}
+
+# ─── Driver & Module Analysis ─────────────────────────────────────────
+
+_memory_check_drivers() {
+  local f="$1" vol="$2"
+  report_check_header "Driver analysis (scan + IRP)"
+  
+  _memory_check_driverscan "$f" "$vol"
+}
+
+_memory_check_driverscan() {
+  local f="$1" vol="$2"
+  report_check_header "Loaded driver scan"
+  
+  local driverscan=""
+  driverscan=$(_memory_run_plugin "$vol" "$f" "windows.driverscan" "vol windows.driverscan" 150)
+  if [[ -n "$driverscan" ]]; then
+    playbook_output "windows.driverscan" "$driverscan" 80
+    
+    local suspicious_drv
+    suspicious_drv=$(printf '%s\n' "$driverscan" | grep -iE '(non-standard|suspicious|no-service|no-associate|malware|unknown|unsigned)' | head -n 30)
+    if [[ -n "$suspicious_drv" ]]; then
+      finding_detailed "HIGH" "$CATEGORY_EXECUTION" \
+        "Suspicious driver characteristics" \
+        "$f" \
+        "Driver scan found drivers with non-standard characteristics: $(echo "$suspicious_drv" | wc -l) flag(s)." \
+        "HIGH" \
+        --evidence "$(echo "$suspicious_drv" | head -n 10)" \
+        --recommend "Investigate each flagged driver's file path, size, and service" \
+        --recommend "Check driver signature status" \
+        --recommend "Cross-reference with ssdt hooks from the same driver"
+    fi
+    
+    local unknown_paths
+    unknown_paths=$(printf '%s\n' "$driverscan" | grep -iE '(Users/|AppData/|Temp/|Downloads/|ProgramData/)' | grep -iE '\.(sys|drv)$' | head -n 20)
+    if [[ -n "$unknown_paths" ]]; then
+      finding_detailed "HIGH" "$CATEGORY_EXECUTION" \
+        "Drivers loaded from non-system paths" \
+        "$f" \
+        "Drivers found in user-writable directories — potential malware drivers or unsigned kernel modules." \
+        "HIGH" \
+        --evidence "$(echo "$unknown_paths" | head -n 10)" \
+        --recommend "Extract the driver file from memory or disk" \
+        --recommend "Analyze driver binary for malicious functionality" \
+        --recommend "Check for unsigned or invalid driver signatures"
+    fi
+  else
+    check_result_none "Driver scan"
+  fi
+}
+
+_memory_check_modscan() {
+  local f="$1" vol="$2"
+  report_check_header "Kernel module scan (hidden module detection)"
+  
+  local modscan=""
+  modscan=$(_memory_run_plugin "$vol" "$f" "windows.modscan" "vol windows.modscan" 120)
+  if [[ -n "$modscan" ]]; then
+    playbook_output "windows.modscan" "$modscan" 80
+    
+    local suspicious_mods
+    suspicious_mods=$(printf '%s\n' "$modscan" | grep -iE '(UNKNOWN|hidden|unlinked|non-standard|malware|rootkit)' | head -n 20)
+    if [[ -n "$suspicious_mods" ]]; then
+      finding_detailed "HIGH" "$CATEGORY_ANTI_FORENSICS" \
+        "Suspicious kernel modules detected" \
+        "$f" \
+        "Module scan found $(echo "$suspicious_mods" | wc -l) module(s) with unusual characteristics — potential unlinked or hidden kernel modules." \
+        "HIGH" \
+        --evidence "$(echo "$suspicious_mods" | head -n 10)" \
+        --recommend "Compare modscan with modules output to find unlinked modules" \
+        --recommend "Analyze each suspicious module's base address and size" \
+        --recommend "Check module name against known rootkit signatures"
+    fi
+  else
+    check_result_none "Module scan"
+  fi
+}
+
+# ─── Service & Persistence ────────────────────────────────────────────
+
+_memory_check_services() {
+  local f="$1" vol="$2"
+  report_check_header "Service analysis"
+  
+  local svcscan=""
+  svcscan=$(_memory_run_plugin "$vol" "$f" "windows.svcscan" "vol windows.svcscan" 120)
+  if [[ -n "$svcscan" ]]; then
+    playbook_output "windows.svcscan" "$svcscan" 80
+    
+    local suspicious_svc
+    suspicious_svc=$(printf '%s\n' "$svcscan" | grep -iE '(auto-start|auto_start| SYSTEM| LocalSystem|SERVICE_AUTO_START|start=auto)' | head -n 40)
+    if [[ -n "$suspicious_svc" ]]; then
+      playbook_output "Auto-start services" "$suspicious_svc" 40
+    fi
+    
+    local svc_paths
+    svc_paths=$(printf '%s\n' "$svcscan" | grep -iE '(Users/|AppData/|Temp/|Downloads/|ProgramData/)' | grep -iE '\.(exe|sys|drv)$' | head -n 20)
+    if [[ -n "$svc_paths" ]]; then
+      finding_detailed "HIGH" "$CATEGORY_PERSISTENCE" \
+        "Services pointing to non-standard paths" \
+        "$f" \
+        "Service scan found services with executable paths in user-writable directories — potential persistence mechanism." \
+        "HIGH" \
+        --evidence "$(echo "$svc_paths" | head -n 10)" \
+        --recommend "Investigate each service's configuration and binary" \
+        --recommend "Check for masquerading — service name mimicking system services" \
+        --recommend "Compare service startup type with disk forensics"
+    fi
+  else
+    check_result_none "Service analysis"
+  fi
+}
+
+_memory_check_scheduled_tasks() {
+  local f="$1" vol="$2"
+  report_check_header "Scheduled tasks in memory"
+  
+  local stasks=""
+  stasks=$(_memory_run_plugin "$vol" "$f" "windows.scheduled_tasks" "vol windows.scheduled_tasks" 120)
+  if [[ -n "$stasks" ]]; then
+    playbook_output "windows.scheduled_tasks" "$stasks" 80
+    
+    local suspicious_tasks
+    suspicious_tasks=$(printf '%s\n' "$stasks" | grep -iE '(Users/|AppData/|Temp/|Downloads/|ProgramData/)' | grep -iE '\.(exe|bat|cmd|ps1|vbs|js)$' | head -n 20)
+    if [[ -n "$suspicious_tasks" ]]; then
+      finding_detailed "HIGH" "$CATEGORY_PERSISTENCE" \
+        "Scheduled tasks with non-standard paths" \
+        "$f" \
+        "Scheduled task analysis found tasks pointing to executables in user-writable directories — potential persistence." \
+        "HIGH" \
+        --evidence "$(echo "$suspicious_tasks" | head -n 10)" \
+        --recommend "Investigate each task's action, trigger, and principal" \
+        --recommend "Check if task runs as SYSTEM or elevated" \
+        --recommend "Cross-reference with task scheduler artifacts on disk"
+    fi
+    
+    local encoded_tasks
+    encoded_tasks=$(printf '%s\n' "$stasks" | grep -iE '(powershell|-enc|-EncodedCommand|FromBase64String|IEX|Invoke-Expression|certutil|bitsadmin|mshta|rundll32)' | head -n 10)
+    if [[ -n "$encoded_tasks" ]]; then
+      finding_detailed "HIGH" "$CATEGORY_EXECUTION" \
+        "Scheduled tasks with encoded/suspicious commands" \
+        "$f" \
+        "Task command line contains encoded PowerShell, LOLBin invocation, or suspicious download patterns." \
+        "HIGH" \
+        --evidence "$(echo "$encoded_tasks" | head -n 10)" \
+        --recommend "Decode the command payloads" \
+        --recommend "Investigate the task creator and last run time" \
+        --recommend "Check for corresponding registry Run keys"
+    fi
+  else
+    check_result_none "Scheduled tasks"
+  fi
+}
+
+_memory_check_mutable_objects() {
+  local f="$1" vol="$2"
+  report_check_header "Mutex and mutant object analysis"
+  
+  local mutantscan=""
+  mutantscan=$(_memory_run_plugin "$vol" "$f" "windows.mutantscan" "vol windows.mutantscan" 100)
+  if [[ -n "$mutantscan" ]]; then
+    playbook_output "windows.mutantscan" "$mutantscan" 60
+    
+    local notable_mutexes
+    notable_mutexes=$(printf '%s\n' "$mutantscan" | grep -iE '(Global\\.|Local\\.|\\__|malware|mutex|name)' | head -n 30)
+    if [[ -n "$notable_mutexes" ]]; then
+      playbook_output "Notable mutex names" "$notable_mutexes" 30
+    fi
+  else
+    check_result_none "Mutex analysis"
+  fi
+}
+
+# ─── Registry Analysis ────────────────────────────────────────────────
+
+_memory_check_registry() {
+  local f="$1" vol="$2"
+  report_check_header "Registry analysis from memory"
+  
+  _memory_check_registry_keys "$f" "$vol"
+}
+
+_memory_check_registry_keys() {
+  local f="$1" vol="$2"
+  report_check_header "Registry key extraction (Winlogon, Run, UserAssist)"
+  
+  local reg_keys=""
+  reg_keys=$(_memory_run_plugin "$vol" "$f" "windows.registry.printkey" "vol windows.registry.printkey" 150)
+  if [[ -n "$reg_keys" ]]; then
+    playbook_output "windows.registry.printkey" "$reg_keys" 60
+    
+    local winlogon_keys
+    winlogon_keys=$(printf '%s\n' "$reg_keys" | grep -iE '(Winlogon|Userinit|Shell|Notify|AutoAdminLogon|DefaultDomainName|DefaultUserName|DefaultPassword)' | head -n 30)
+    if [[ -n "$winlogon_keys" ]]; then
+      finding_detailed "HIGH" "$CATEGORY_PERSISTENCE" \
+        "Winlogon registry keys in memory" \
+        "$f" \
+        "Memory-resident Winlogon registry keys found — potential persistence mechanism modification." \
+        "HIGH" \
+        --evidence "$(echo "$winlogon_keys" | head -n 15)" \
+        --recommend "Check Userinit for tampered paths (should be userinit.exe,)" \
+        --recommend "Check Shell for deviation from explorer.exe" \
+        --recommend "Check Notify subkeys for legacy CSP/persistence" \
+        --recommend "Check AutoAdminLogon + DefaultPassword for credential exposure"
+    fi
+    
+    local run_keys
+    run_keys=$(printf '%s\n' "$reg_keys" | grep -iE '(Run|RunOnce|RunServices|RunServicesOnce)' | head -n 30)
+    if [[ -n "$run_keys" ]]; then
+      playbook_output "Run key entries" "$run_keys" 40
+    fi
+  else
+    check_result_none "Registry key extraction"
+  fi
+  
+  local userassist=""
+  userassist=$(_memory_run_plugin "$vol" "$f" "windows.registry.userassist" "vol windows.registry.userassist" 100)
+  if [[ -n "$userassist" ]]; then
+    playbook_output "windows.registry.userassist" "$userassist" 60
+    
+    local suspicious_ua
+    suspicious_ua=$(printf '%s\n' "$userassist" | grep -iE '(powershell|cmd|msiexec|certutil|bitsadmin|mshta|wscript|cscript|regsvr32|rundll32|handle|procmon|autoruns)' | head -n 20)
+    if [[ -n "$suspicious_ua" ]]; then
+      finding_detailed "INTERESTING" "$CATEGORY_EXECUTION" \
+        "UserAssist entries for suspicious executables" \
+        "$f" \
+        "UserAssist (ROT13-decoded) shows execution history for potentially suspicious executables." \
+        "MEDIUM" \
+        --evidence "$(echo "$suspicious_ua" | head -n 10)" \
+        --recommend "Decode ROT13 paths and check against known malware" \
+        --recommend "Cross-reference with Prefetch and Shellbags for execution timeline"
+    fi
+  else
+    check_result_none "UserAssist"
+  fi
+  
+  local shimcache_mem=""
+  shimcache_mem=$(_memory_run_plugin "$vol" "$f" "windows.registry.shimcachemem" "vol windows.registry.shimcachemem" 100)
+  if [[ -n "$shimcache_mem" ]]; then
+    playbook_output "windows.registry.shimcachemem" "$shimcache_mem" 60
+    
+    local suspicious_shim
+    suspicious_shim=$(printf '%s\n' "$shimcache_mem" | grep -iE '(Users/|AppData/|Temp/|Downloads/)' | head -n 20)
+    if [[ -n "$suspicious_shim" ]]; then
+      playbook_output "Shimcache entries from user paths" "$suspicious_shim" 30
+    fi
+  else
+    check_result_none "Shimcache from memory"
+  fi
+  
+  local amcache_mem=""
+  amcache_mem=$(_memory_run_plugin "$vol" "$f" "windows.registry.amcache" "vol windows.registry.amcache" 100)
+  if [[ -n "$amcache_mem" ]]; then
+    playbook_output "windows.registry.amcache" "$amcache_mem" 60
+    
+    local suspicious_amc
+    suspicious_amc=$(printf '%s\n' "$amcache_mem" | grep -iE '(Users/|AppData/|Temp/|Downloads/)' | head -n 20)
+    if [[ -n "$suspicious_amc" ]]; then
+      playbook_output "Amcache entries from user paths" "$suspicious_amc" 30
+    fi
+  else
+    check_result_none "Amcache from memory"
+  fi
+}
+
+# ─── Credential Extraction ────────────────────────────────────────────
+
+_memory_check_credentials() {
+  local f="$1" vol="$2"
+  report_check_header "Credential extraction"
+  
+  _memory_check_cachedump "$f" "$vol"
+  _memory_check_lsadump "$f" "$vol"
+}
+
+_memory_check_cachedump() {
+  local f="$1" vol="$2"
+  report_check_header "Cached domain credentials"
+  
+  local cachedump=""
+  cachedump=$(_memory_run_plugin "$vol" "$f" "windows.cachedump" "vol windows.cachedump" 150)
+  if [[ -n "$cachedump" ]]; then
+    playbook_output "windows.cachedump" "$cachedump" 80
+    
+    local cached_count
+    cached_count=$(printf '%s\n' "$cachedump" | grep -cE 'CACHE_|NL\$')
+    if [[ -n "$cached_count" ]] && [[ "$cached_count" -gt 0 ]]; then
+      finding_detailed "HIGH" "$CATEGORY_CREDENTIAL_ACCESS" \
+        "Cached domain credentials found in memory" \
+        "$f" \
+        "Cachedump found $cached_count cached domain credential(s) — possible NTLM hash material for offline cracking." \
+        "HIGH" \
+        --evidence "$(echo "$cachedump" | head -n 10)" \
+        --recommend "Extract cached hashes for offline cracking" \
+        --recommend "Cross-reference with hashdump for local account coverage" \
+        --recommend "Check if cached credentials belong to administrative accounts"
+    fi
+  else
+    check_result_none "Cached domain credentials"
+  fi
+}
+
+_memory_check_lsadump() {
+  local f="$1" vol="$2"
+  report_check_header "LSA secrets extraction"
+  
+  local lsadump=""
+  lsadump=$(_memory_run_plugin "$vol" "$f" "windows.lsadump" "vol windows.lsadump" 150)
+  if [[ -n "$lsadump" ]]; then
+    playbook_output "windows.lsadump" "$lsadump" 80
+    
+    local sensitive_secrets
+    sensitive_secrets=$(printf '%s\n' "$lsadump" | grep -iE '(password|secret|key|credential|service|account|RDP|m常用|MySQL|SQL|Oracle|VMware|vCenter|admin)' | head -n 20)
+    if [[ -n "$sensitive_secrets" ]]; then
+      finding_detailed "HIGH" "$CATEGORY_CREDENTIAL_ACCESS" \
+        "LSA secrets with sensitive material" \
+        "$f" \
+        "LSA secrets extraction found references to passwords, service accounts, or credentials in memory." \
+        "HIGH" \
+        --evidence "$(echo "$sensitive_secrets" | head -n 10)" \
+        --recommend "Extract and secure all LSA secrets immediately" \
+        --recommend "Crack any recovered password hashes" \
+        --recommend "Rotate credentials for affected service accounts" \
+        --recommend "Investigate which process accessed the LSA secrets"
+    fi
+  else
+    check_result_none "LSA secrets"
+  fi
+}
+
+# ─── Clipboard Analysis ───────────────────────────────────────────────
+
+_memory_check_clipboard() {
+  local f="$1" vol="$2"
+  report_check_header "Clipboard content analysis"
+  
+  local clipboard=""
+  clipboard=$(_memory_run_plugin "$vol" "$f" "windows.clipboard" "vol windows.clipboard" 100)
+  if [[ -n "$clipboard" ]]; then
+    playbook_output "windows.clipboard" "$clipboard" 60
+    
+    local sensitive_clip
+    sensitive_clip=$(printf '%s\n' "$clipboard" | grep -iE '(password|secret|key|token|credential|SSH|http|https|hxxp|bitcoin|eth:|0x[0-9a-fA-F]{40}|[a-zA-Z0-9_-]{32,})' | head -n 20)
+    if [[ -n "$sensitive_clip" ]]; then
+      finding_detailed "HIGH" "$CATEGORY_CREDENTIAL_ACCESS" \
+        "Sensitive content in clipboard" \
+        "$f" \
+        "Clipboard analysis found potentially sensitive material — passwords, keys, tokens, cryptocurrency addresses, or long alphanumeric strings." \
+        "HIGH" \
+        --evidence "$(echo "$sensitive_clip" | head -n 10)" \
+        --recommend "Investigate which process placed this content on the clipboard" \
+        --recommend "Check if clipboard content corresponds to credential harvesting" \
+        --recommend "Cross-reference with process list for clipboard ownership"
+    fi
+  else
+    check_result_none "Clipboard content (not available in this Volatility version)"
+  fi
+}
+
+# ─── Timeline ─────────────────────────────────────────────────────────
+
+_memory_check_timeliner() {
+local f="$1" vol="$2"
+report_check_header "Memory timeline reconstruction"
+  
+local timeliner=""
+timeliner=$(_memory_run_plugin "$vol" "$f" "timeliner.Timeliner" "vol timeliner.Timeliner" 200)
+if [[ -n "$timeliner" ]]; then
+  playbook_output "timeliner.Timeliner" "$timeliner" 80
+    
+  local suspicious_timeline
+  suspicious_timeline=$(printf '%s\n' "$timeliner" | grep -iE '(process_create|thread_create|file_create|registry_set|service_start|scheduled_task|timer|mutex|callback)' | head -n 40)
+  if [[ -n "$suspicious_timeline" ]]; then
+    playbook_output "Notable timeline events" "$suspicious_timeline" 40
+  fi
+else
+  check_result_none "Timeline reconstruction"
+fi
+}
+
 playbook_memory() {
-  local f="$1"
+local f="$1"
 
   section "MEMORY FORENSICS"
   info "Volatility 3-based process, network, injection, and credential analysis"
@@ -389,9 +1130,24 @@ playbook_memory() {
 
   _memory_check_profile "$f" "$vol"
   _memory_check_processes "$f" "$vol"
+  _memory_check_psscan "$f" "$vol"
   _memory_check_network "$f" "$vol"
   _memory_check_malfind "$f" "$vol"
   _memory_check_dlls "$f" "$vol"
-  _memory_check_persistence "$f" "$vol"
+  _memory_check_envars "$f" "$vol"
+  _memory_check_privileges "$f" "$vol"
+  _memory_check_getsids "$f" "$vol"
+  _memory_check_handles "$f" "$vol"
+  _memory_check_filescan "$f" "$vol"
+  _memory_check_vadinfo "$f" "$vol"
+  _memory_check_yarascan "$f" "$vol"
+  _memory_check_rootkit "$f" "$vol"
+  _memory_check_drivers "$f" "$vol"
+  _memory_check_services "$f" "$vol"
+  _memory_check_scheduled_tasks "$f" "$vol"
+  _memory_check_mutable_objects "$f" "$vol"
+  _memory_check_registry "$f" "$vol"
+  _memory_check_credentials "$f" "$vol"
+  _memory_check_clipboard "$f" "$vol"
   _memory_check_cmdscan "$f" "$vol"
 }
