@@ -279,6 +279,29 @@ _ntfs_check_logfile() {
 
   log_value "LogFile size" "$(printf '%s' "$logfile_data" | wc -c) bytes"
 
+  # ── Verify $LogFile magic: LFS record pages begin with "RCRD" ──
+  # The NTFS Log File Sequence (LFS) stores records in 4096-byte pages whose
+  # first 4 bytes are the magic "RCRD" (Record, 0x52435244). A valid $LogFile
+  # is a circular sequence of these pages. Check the first 4 pages (16KB) for
+  # RCRD at 4096-byte-aligned offsets — a valid log should have at least the
+  # first page marked, and finding multiple RCRD pages increases confidence.
+  local has_rcrd=0 rcrd_pages=0
+  local page
+  for page in 0 4096 8192 12288; do
+    local magic_hex
+    magic_hex=$(printf '%s' "$logfile_data" | tail -c +$((page + 1)) | head -c 4 | od -A n -t x1 | tr -d ' \\n')
+    if [[ "$magic_hex" == "52435244" ]]; then
+      has_rcrd=1
+      rcrd_pages=$((rcrd_pages + 1))
+    fi
+  done
+
+  if (( has_rcrd )); then
+    log_value "LogFile magic" "RCRD found ($rcrd_pages/4 first pages)"
+  else
+    log_value "LogFile magic" "RCRD not found in first 4 pages"
+  fi
+
   # Extract readable strings from the log for pattern analysis
   local log_strings
   log_strings=$(printf '%s' "$logfile_data" | strings -n 8 2>/dev/null)
@@ -294,20 +317,25 @@ _ntfs_check_logfile() {
     log_value "LogFile operations" "create=$file_create_ops delete=$file_delete_ops attr_change=$attr_change_ops mft_mod=$mft_mod_ops"
 
     local total_ops=$((file_create_ops + file_delete_ops + attr_change_ops + mft_mod_ops))
+    local confidence="signature-based"
+    [[ $has_rcrd -eq 1 ]] && confidence="RCRD magic + signature-based"
+
     finding_detailed \
       "INTERESTING" "$CATEGORY_FILE_SYSTEM" \
-      "NTFS $LogFile contains filesystem operation records" "$f" \
-      "$total_ops operation records identified in the NTFS journal ($file_create_ops file creation, $file_delete_ops file deletion, $attr_change_ops attribute changes, $mft_mod_ops MFT references). The $LogFile provides metadata-level evidence of filesystem activity that may include timestamps and operations not visible in the MFT alone." \
+      "NTFS \$LogFile contains filesystem operation records" "$f" \
+      "The \$LogFile is present ($(printf '%s' "$logfile_data" | wc -c) bytes) and contains metadata operation signatures: $file_create_ops file creation, $file_delete_ops file deletion, $attr_change_ops attribute changes, $mft_mod_ops MFT references. Confidence: $confidence. The \$LogFile records all metadata transactions on an NTFS volume — file creation, deletion, attribute changes, MFT modifications — and provides evidence of filesystem activity that may not be visible in the MFT alone." \
       "MEDIUM" \
-      --evidence "LogFile size: $(printf '%s' "$logfile_data" | wc -c) bytes" \
-      --evidence "Operation counts: create=$file_create_ops delete=$file_delete_ops attr_change=$attr_change_ops mft_refs=$mft_mod_ops" \
-      --recommend "Extract and fully parse $LogFile for detailed operation timeline" \
+      --evidence "Size: $(printf '%s' "$logfile_data" | wc -c) bytes" \
+      --evidence "RCRD magic: $( [[ $has_rcrd -eq 1 ]] && echo 'present' || echo 'not at offset 0' )" \
+      --evidence "Operation signatures: create=$file_create_ops delete=$file_delete_ops attr_change=$attr_change_ops mft_refs=$mft_mod_ops" \
+      --recommend "For full \$LogFile parsing (LSN records, redo/undo operations, transaction reconstruction, datarun resolution), use a dedicated parser: MFTECmd (Eric Zimmerman, cross-platform C++ build by shashinma), LogFileParser (jschicht), ntfstool (thewhiteninja), or VortexMFTPlus (dot-sys)" \
       --recommend "Look for FILE_DELETE operations to establish deletion timeline" \
-      --recommend "Cross-reference LogFile timestamps with MFT timestamps for discrepancies" \
-      --recommend "Check for bulk delete or modify operations in short time windows"
+      --recommend "Cross-reference \$LogFile timestamps with MFT timestamps for discrepancies" \
+      --recommend "Check for bulk delete or modify operations in short time windows" \
+      --recommend "Recovery: committed transactions replayed via redo records; uncommitted rolled back via undo — a parsed \$LogFile can reconstruct file states that no longer exist on disk"
   else
-    log_dim "  No recognizable filesystem operation strings in $LogFile"
-    check_result_none "NTFS $LogFile operation records"
+    log_dim "  No recognizable filesystem operation strings in \$LogFile"
+    check_result_none "NTFS \$LogFile operation records"
   fi
 }
 

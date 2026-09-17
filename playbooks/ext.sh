@@ -57,6 +57,29 @@ _ext_check_superblock() {
   local version="${fstype:-unknown}"
   printf '%s\n' "$fs_out" | grep -qi 'Journal ID' && version="$version (journaled)"
 
+  # ── Journal detection: ext3/ext4 journals are a high-value forensic asset ──
+  local journal_inode journal_id journal_device
+  journal_inode=$(printf '%s\n' "$fs_out" | grep -i 'Journal Inode' | head -1 | sed 's/.*: *//')
+  journal_id=$(printf '%s\n' "$fs_out" | grep -i 'Journal ID' | head -1 | sed 's/.*: *//')
+  journal_device=$(printf '%s\n' "$fs_out" | grep -i 'Journal Device' | head -1 | sed 's/.*: *//')
+
+  if [[ -n "$journal_inode" ]]; then
+    playbook_facts "Journal inode" "$journal_inode"
+    [[ -n "$journal_id" ]] && playbook_facts "Journal ID" "$journal_id"
+    [[ -n "$journal_device" ]] && playbook_facts "Journal device" "$journal_device"
+  fi
+
+  # ── Block addressing mode (extent vs indirect) ──────────────────────────────
+  # ext4 uses extent trees in each inode rather than the classic direct/indirect
+  # block pointer chain. Deleted-file block-chain recovery is therefore not
+  # possible by walking pointers; extent-tree parsing or orphan recovery is
+  # required. Surface this so the examiner sets correct expectations.
+  local block_mode="classic (direct/indirect block pointers)"
+  if [[ "$fstype" == EXT4* ]] || printf '%s\n' "$fs_out" | grep -qi 'extents'; then
+    block_mode="extents (ext4 extent trees)"
+  fi
+  playbook_facts "Block addressing" "$block_mode"
+
   # Quick-mode EXAMINE facts pane
   playbook_facts "Filesystem" "$version"
   [[ -n "$lastmount" ]] && playbook_facts "Last mount point" "$lastmount"
@@ -181,12 +204,14 @@ _ext_check_orphaned() {
       "$CATEGORY_HIDDEN_DATA" \
       "Orphaned ext inodes recovered" \
       "$f" \
-      "$orphan_count orphaned inode(s) found via the filesystem journal's deleted-inode list. These may contain evidence that was unlinked but never overwritten." \
+      "$orphan_count orphaned inode(s) found via the filesystem journal's deleted-inode list (debugfs lsdel). These are inodes whose link count reached zero but whose blocks were never reused — they may contain evidence that was unlinked but not yet overwritten. Note: ext4's extent-based block addressing means deleted-file block-chain recovery is not possible by walking pointers; orphan recovery and journal carving are the primary deleted-data avenues on modern ext4." \
       "MEDIUM" \
       --evidence "Orphaned inodes via debugfs lsdel: $orphan_count" \
       --recommend "Carve each orphaned inode with: icat ${sectors:+-o $sectors }$f <inode>" \
       --recommend "Recover all file slack from deleted regions with tsk_recover" \
-      --recommend "Cross-correlate orphan creation times with other activity"
+      --recommend "Cross-correlate orphan creation times with other activity" \
+      --recommend "Parse the ext3/ext4 journal (jbd2) for transaction history — inode creation/deletion/rename events survive in journal blocks even when the MFT-equivalent inode entry is zeroed. Tools: ext4magic, ext4tfmalloc, or custom jbd2 parsing" \
+      --recommend "Search raw unallocated blocks for keyword strings with blkcat + strings — fragment carving can recover partial content from overwritten inodes"
 
     correlate_event_record "$(date -u '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" \
       "filesystem" "DISCOVERED" "Orphaned ext inodes: $orphan_count" ""
