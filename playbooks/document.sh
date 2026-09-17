@@ -390,6 +390,232 @@ _document_check_structure() {
   fi
 }
 
+# ─── VBA macro content scanning ─────────────────────────────────────────────
+# Detects VBA macros by extracting vbaProject.bin from OOXML and scanning its
+# strings for suspicious keywords (AutoOpen, Shell, URLDownloadToFile, encoded
+# commands, PowerShell, WScript) — beyond mere presence to content triage.
+_document_check_vba_content() {
+  local f="$1"
+  report_check_header "VBA macro content scan"
+
+  local is_ooxml=0
+  case "${f,,}" in
+    *.docx|*.xlsx|*.pptx|*.docm|*.xlsm|*.pptm) is_ooxml=1 ;;
+  esac
+  (( is_ooxml == 0 )) && { check_result_none "VBA macro content"; return; }
+
+  cmd_exists unzip || { check_result_none "VBA macro content"; return; }
+
+  # Locate vbaProject.bin in the archive
+  local vba_path
+  vba_path=$(unzip -Z1 "$f" 2>/dev/null | grep -i 'vbaProject\.bin$' | head -1)
+  [[ -z "$vba_path" ]] && { check_result_none "VBA macro content"; return; }
+
+  # Extract and scan
+  local vba_bin="$TMPROOT/vba-bin-$RANDOM.bin"
+  unzip -o -j "$f" "$vba_path" -d "$(dirname "$vba_bin")" 2>/dev/null
+  [[ ! -s "$vba_bin" ]] && { rm -f "$vba_bin"; check_result_none "VBA macro content"; return; }
+
+  local vba_str
+  vba_str=$(strings -n 4 "$vba_bin" 2>/dev/null)
+  rm -f "$vba_bin"
+  [[ -z "$vba_str" ]] && { check_result_none "VBA macro content"; return; }
+
+  # Keyword categories
+  local auto_exec exec_kw encoded cmdlets suspicious=""
+  local cat=0
+
+  auto_exec=$(printf '%s\n' "$vba_str" | grep -Ei '(AutoOpen|AutoClose|Document_Open|Document_Close|Workbook_Open|AutoExec|AutoExit)' | head -n 5)
+  [[ -n "$auto_exec" ]] && { suspicious="${suspicious}${suspicious:+\\n}Auto-exec triggers:\\n$auto_exec"; cat=$((cat+1)); }
+
+  exec_kw=$(printf '%s\n' "$vba_str" | grep -Ei '(Shell|Run|Exec|WScript\.Shell|CreateObject|ActiveXObject|GetObject)' | head -n 5)
+  [[ -n "$exec_kw" ]] && { suspicious="${suspicious}${suspicious:+\\n}Execution functions:\\n$exec_kw"; cat=$((cat+1)); }
+
+  encoded=$(printf '%s\n' "$vba_str" | grep -Ei '(Chr\(|chr\(|Hex\(|base64|decode|URLDownloadToFile|DownloadString|Net\.WebClient|MSXML2|XMLHTTP|WinHttp)' | head -n 5)
+  [[ -n "$encoded" ]] && { suspicious="${suspicious}${suspicious:+\\n}Encoded download:\\n$encoded"; cat=$((cat+1)); }
+
+  cmdlets=$(printf '%s\n' "$vba_str" | grep -Ei '(powershell|cmd\.exe|mshta|regsvr32|rundll32|wscript\.exe|cscript\.exe|\.bat|\.ps1|\.vbs)' | head -n 5)
+  [[ -n "$cmdlets" ]] && { suspicious="${suspicious}${suspicious:+\\n}Command targets:\\n$cmdlets"; cat=$((cat+1)); }
+
+  if (( cat > 0 )); then
+    finding_detailed \
+      "HIGH" \
+      "$CATEGORY_EXECUTION" \
+      "VBA macros contain suspicious code patterns" \
+      "$f" \
+      "$cat category(ies) of suspicious patterns in VBA project — beyond macro presence to content-level risk. Auto-execution triggers, shell/execution functions, encoded downloads, or command targets indicate potentially malicious macro logic." \
+      "HIGH" \
+      --evidence "Suspicious VBA patterns ($cat categories):" \
+      --evidence "$suspicious" \
+      --recommend "Decompile VBA with olevba/oletools for full source" \
+      --recommend "Analyze for C2, payload staging, or persistence" \
+      --recommend "Check against threat intelligence"
+  else
+    log_dim "  VBA project present, no high-signal suspicious keywords"
+    check_result_none "VBA macro content"
+  fi
+}
+
+# ─── DDE detection via XML parsing ──────────────────────────────────────────
+# DDE can be embedded in Office settings.xml (Word) or document.xml as DDE objects
+# or DDEAUTO fields. XML-level detection via unzip + grep is more reliable than
+# strings-based scanning.
+_document_check_dde_xml() {
+  local f="$1"
+  report_check_header "DDE detection via XML"
+
+  local is_office=0
+  case "${f,,}" in
+    *.docx|*.docm|*.xlsx|*.xlsm|*.xlsb|*.pptx|*.pptm) is_office=1 ;;
+  esac
+  (( is_office == 0 )) && { check_result_none "DDE XML"; return; }
+
+  cmd_exists unzip || { check_result_none "DDE XML"; return; }
+
+  # Scan settings.xml for DDE fields (Word documents)
+  local settings_xml="$TMPROOT/set-$RANDOM.xml"
+  local s_path
+  s_path=$(unzip -Z1 "$f" 2>/dev/null | grep -i 'settings\.xml$' | head -1)
+  if [[ -n "$s_path" ]]; then
+    unzip -o -j "$f" "$s_path" -d "$(dirname "$settings_xml")" 2>/dev/null
+    if [[ -s "$settings_xml" ]]; then
+      local dde_in_settings
+      dde_in_settings=$(grep -oiE '(DDEAUTO|DDE|\\\\|d |fldSimple[^>]*DDE)' "$settings_xml" 2>/dev/null | head -n 10)
+      [[ -n "$dde_in_settings" ]] && {
+        finding_detailed \
+          "HIGH" \
+          "$CATEGORY_EXECUTION" \
+          "DDE field detected in Office document XML" \
+          "$f" \
+          "DDE (Dynamic Data Exchange) fields found in settings.xml. DDE executes commands without macros — a known malware vector." \
+          "HIGH" \
+          --evidence "DDE references in settings.xml:" \
+          --evidence "$dde_in_settings" \
+          --recommend "Extract and analyze DDE instruction string" \
+          --recommend "Check for obfuscated DDE (hex-encoded, concatenated)" \
+          --recommend "Disable DDE in Office"
+      }
+      rm -f "$settings_xml"
+    fi
+  fi
+
+  # Scan document.xml.rels for external DDE-linked relationships
+  local rels_xml="$TMPROOT/rels-$RANDOM.xml"
+  local r_path
+  r_path=$(unzip -Z1 "$f" 2>/dev/null | grep -i '\\.rels$' | head -1)
+  if [[ -n "$r_path" ]]; then
+    unzip -o -j "$f" "$r_path" -d "$(dirname "$rels_xml")" 2>/dev/null
+    if [[ -s "$rels_xml" ]]; then
+      local dde_in_rels
+      dde_in_rels=$(grep -oiE '(DDE|DDEAUTO|dde)' "$rels_xml" 2>/dev/null | head -n 10)
+      [[ -n "$dde_in_rels" ]] && {
+        finding_detailed \
+          "HIGH" \
+          "$CATEGORY_EXECUTION" \
+          "DDE references in Office relationships XML" \
+          "$f" \
+          "DDE-related references in .rels — DDE-linked content detected." \
+          "HIGH" \
+          --evidence "DDE in .rels:" \
+          --evidence "$dde_in_rels" \
+          --recommend "Inspect linked DDE content"
+      }
+      rm -f "$rels_xml"
+    fi
+  fi
+
+  check_result_none "DDE XML"
+}
+
+# ─── Embedded object type identification ────────────────────────────────────
+# Extracts embedded objects from OOXML and identifies types via magic-byte
+# inspection (xxd/strings) — beyond presence to actual type.
+_document_check_embedded_types() {
+  local f="$1"
+  report_check_header "Embedded object type identification"
+
+  local is_office=0
+  case "${f,,}" in
+    *.docx|*.xlsx|*.pptx|*.docm|*.xlsm|*.pptm) is_office=1 ;;
+  esac
+  (( is_office == 0 )) && { check_result_none "Embedded types"; return; }
+
+  cmd_exists unzip || { check_result_none "Embedded types"; return; }
+
+  local listing
+  listing=$(unzip -Z1 "$f" 2>/dev/null)
+  [[ -z "$listing" ]] && { check_result_none "Embedded types"; return; }
+
+  # Find embedded object paths
+  local emb_paths=""
+  emb_paths=$(printf '%s\n' "$listing" | grep -iE 'word/embeddings/|xl/embeddings/|ppt/embeddings/|ppt/objects/|oleObject|Package/' | head -n 30)
+  [[ -z "$emb_paths" ]] && { check_result_none "Embedded types"; return; }
+
+  local extracted=0 typed=0 type_details=""
+
+  while IFS= read -r ep; do
+    [[ -z "$ep" ]] && continue
+    local eb="$TMPROOT/eobj-$RANDOM.bin"
+    if unzip -o -j "$f" "$ep" -d "$(dirname "$eb")" 2>/dev/null && [[ -s "$eb" ]]; then
+      local magic
+      magic=$(xxd -p -l 8 "$eb" 2>/dev/null | tr -d ' \n')
+      rm -f "$eb"
+      (( extracted++ ))
+
+      local otype="unknown"
+      case "$magic" in
+        504B0304|504B0506|504B0708) otype="ZIP archive" ;;
+        526172211A07*) otype="RAR archive" ;;
+        377ABCAF271C*) otype="7z archive" ;;
+        25504446*) otype="PDF document" ;;
+        47494638*) otype="GIF image" ;;
+        89504E470D0A1A0A*) otype="PNG image" ;;
+        FFD8FF*) otype="JPEG image" ;;
+        424D*) otype="BMP image" ;;
+        4D5A*) otype="PE executable (MZ)" ;;
+        7F454C46*) otype="ELF executable" ;;
+        494433*) otype="MP3 audio (ID3)" ;;
+        4F474753*) otype="OGG container" ;;
+      esac
+
+      # Strings fallback for unknown magic
+      if [[ "$otype" == "unknown" ]]; then
+        local es
+        es=$(strings -n 4 "$eb" 2>/dev/null)
+        if [[ "$es" == *"PK"* ]] || [[ "$es" == *"Rar!"* ]]; then
+          otype="archive (strings)"
+        elif printf '%s' "$es" | grep -qiE 'stream|endstream|obj|endobj|/Type'; then
+          otype="PDF-like (strings)"
+        elif [[ "$es" == *"MZ"* ]]; then
+          otype="PE-like (strings)"
+        fi
+      fi
+
+      (( typed++ ))
+      type_details="${type_details}${type_details:+ }Embedded: $ep → $otype"
+    fi
+  done <<< "$emb_paths"
+
+  if (( typed > 0 )); then
+    log_value "Embedded objects:" "$extracted extracted, $typed typed"
+    finding_detailed \
+      "INTERESTING" \
+      "$CATEGORY_HIDDEN_DATA" \
+      "Embedded objects with identified types" \
+      "$f" \
+      "$typed embedded object(s) typed — executables, archives, or scripts are high-risk; images/PDFs may carry secondary payloads." \
+      "MEDIUM" \
+      --evidence "Typed embedded objects:" \
+      --evidence "$type_details" \
+      --recommend "Extract each for independent analysis" \
+      --recommend "Check executable/archive types against threat intel" \
+      --recommend "Scan archives for nested payloads"
+  else
+    log_dim "  Embedded paths listed, none extractable/typed"
+    check_result_none "Embedded types"
+  fi
+}
+
 playbook_document() {
   local f="$1"
 
@@ -403,5 +629,8 @@ playbook_document() {
   _document_check_metadata "$f"
   _document_check_pdf "$f"
   _document_check_office "$f"
+  _document_check_vba_content "$f"
+  _document_check_dde_xml "$f"
+  _document_check_embedded_types "$f"
   _document_check_structure "$f"
 }

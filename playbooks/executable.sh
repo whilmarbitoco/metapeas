@@ -483,6 +483,431 @@ _exec_check_resources() {
   fi
 }
 
+
+# ─── PE compile timestamp analysis ──────────────────────────────────────────
+# PE headers carry a link-time timestamp (Unix epoch). Far-future or zero
+# timestamps are standard triage indicators.
+_exec_check_pe_timestamp() {
+  local f="$1"
+  report_check_header "PE compile timestamp"
+
+  if ! cmd_exists objdump; then
+    warn "objdump not available — PE timestamp check skipped"
+    return
+  fi
+
+  local pe_x
+  pe_x=$(objdump -x "$f" 2>/dev/null)
+
+  if printf '%s\n' "$pe_x" | grep -qiE '(not a valid|file format not recognized|file truncated)'; then
+    check_result_none "PE timestamp"
+    return
+  fi
+
+  # Extract linker timestamp from objdump -x output
+  local ts_hex
+  ts_hex=$(printf '%s\n' "$pe_x" | grep -i 'date' | grep -oE '0x[0-9a-fA-F]+' | head -1)
+  if [[ -z "$ts_hex" ]]; then
+    # Try the COFF header timestamp line
+    ts_hex=$(printf '%s\n' "$pe_x" | grep -iE 'timestamp.*[0-9]{8,}' | grep -oE '0x[0-9a-fA-F]+' | head -1)
+  fi
+  [[ -z "$ts_hex" ]] && { check_result_none "PE timestamp"; return; }
+
+  local epoch=$(( 16#${ts_hex#0x} ))
+  local ts_human
+  ts_human=$(date -d "@$epoch" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "epoch $epoch")
+
+  log_value "Compile timestamp:" "$ts_human (epoch $epoch)"
+
+  local now_epoch
+  now_epoch=$(date +%s 2>/dev/null || echo 0)
+  local future_threshold=$(( (now_epoch / 86400 + 365*10) * 86400 ))  # 10 years ahead
+
+  if (( epoch == 0 )); then
+    finding_detailed \
+      "INTERESTING" \
+      "$CATEGORY_ANTI_FORENSICS" \
+      "PE timestamp is zero (epoch 0 = 1970-01-01)" \
+      "$f" \
+      "The PE file header carries a compile timestamp of 0 (January 1, 1970). Zero timestamps are a common malware indicator - compilers normally set this to the actual build time. Manual override, packing, or deliberate obfuscation may also zero it." \
+      "MEDIUM" \
+      --evidence "Timestamp: epoch 0 (1970-01-01)" \
+      --recommend "Investigate if the binary was recompiled or packed" \
+      --recommend "Compare against known-good version timestamps"
+  elif (( epoch > future_threshold )); then
+    finding_detailed \
+      "INTERESTING" \
+      "$CATEGORY_ANTI_FORENSICS" \
+      "PE timestamp far in the future - possible manipulation" \
+      "$f" \
+      "The PE compile timestamp is $ts_human, far in the future. This is anomalous and may indicate timestamp manipulation, packing, or a deliberately misleading build date." \
+      "MEDIUM" \
+      --evidence "Timestamp: $ts_human (epoch $epoch)" \
+      --recommend "Verify against known-good version of this binary"
+  elif (( epoch < 100000000 )); then
+    finding_detailed \
+      "INTERESTING" \
+      "$CATEGORY_ANTI_FORENSICS" \
+      "PE timestamp predates 1973 - anomalous for PE format" \
+      "$f" \
+      "The PE compile timestamp is $ts_human, which predates 1973 - before the widespread adoption of PE format (early 1990s). This is anomalous." \
+      "LOW" \
+      --evidence "Timestamp: $ts_human (epoch $epoch)" \
+      --recommend "Verify against known-good version"
+  else
+    check_result_none "PE timestamp anomalies"
+  fi
+}
+
+# ─── PE section name anomaly detection ──────────────────────────────────────
+# Non-standard section names (.text→.xyz, random names) are packing indicators.
+_exec_check_pe_section_names() {
+  local f="$1"
+  report_check_header "PE section name analysis"
+
+  if ! cmd_exists objdump; then
+    warn "objdump not available — PE section name check skipped"
+    return
+  fi
+
+  local pe_h
+  pe_h=$(objdump -h "$f" 2>/dev/null)
+
+  if printf '%s\n' "$pe_h" | grep -qiE '(not a valid|file format not recognized|file truncated)'; then
+    check_result_none "PE section names"
+    return
+  fi
+
+  # Known normal PE section name prefixes
+  local normal_prefixes="\.text|\.data|\.rdata|\.rsrc|\.reloc|\.idata|\.edata|\.pdata|\.xdata|\.bss|\.tls|\.rsf|\.corm|\.sdata|\.fardata|\.got |XDA|\.dyn"
+
+  local sections
+  sections=$(printf '%s\n' "$pe_h" | grep -E '^\s+[0-9]' | awk '{print $2}')
+
+  if [[ -z "$sections" ]]; then
+    check_result_none "PE section names"
+    return
+  fi
+
+  local anomalous="" anomalous_count=0 normal=0
+  while IFS= read -r sname; do
+    [[ -z "$sname" ]] && continue
+    if printf '%s\n' "$sname" | grep -Eq "$normal_prefixes"; then
+      (( normal++ ))
+    else
+      (( anomalous_count++ ))
+      local ssize
+      ssize=$(printf '%s\n' "$pe_h" | grep -w "$sname" | awk '{print $3}' | head -1)
+      anomalous="${anomalous}${anomalous:+$'\\n'}${sname} (size: ${ssize:-unknown})"
+    fi
+  done <<< "$sections"
+
+  if (( anomalous_count > 0 )); then
+    finding_detailed \
+      "INTERESTING" \
+      "$CATEGORY_ANTI_FORENSICS" \
+      "Non-standard PE section names detected" \
+      "$f" \
+      "Found $anomalous_count section(s) with non-standard names out of $((normal + anomalous_count)) total sections. Unusual section names (random strings, single chars, names not matching known section conventions) are common packing/obfuscation indicators. Normal sections: $normal." \
+      "MEDIUM" \
+      --evidence "Non-standard sections:" \
+      --evidence "$anomalous" \
+      --evidence "Normal sections: $normal" \
+      --recommend "Check section characteristics (rwx flags, alignment) for anomalies" \
+      --recommend "Cross-reference with entropy analysis" \
+      --recommend "Look for packer signatures in strings"
+  else
+    log_value "Sections:" "$normal all with standard names"
+    check_result_none "PE section name anomalies"
+  fi
+}
+
+# ─── PE entry point analysis ────────────────────────────────────────────────
+# OEP should be in .text section. OEP in .data/.rsrc/.bss = packing/stub.
+_exec_check_pe_entry_point() {
+  local f="$1"
+  report_check_header "PE entry point analysis"
+
+  if ! cmd_exists objdump; then
+    warn "objdump not available — PE entry point check skipped"
+    return
+  fi
+
+  local pe_x
+  pe_x=$(objdump -x "$f" 2>/dev/null)
+
+  if printf '%s\n' "$pe_x" | grep -qiE '(not a valid|file format not recognized|file truncated)'; then
+    check_result_none "PE entry point"
+    return
+  fi
+
+  local oep_hex
+  oep_hex=$(printf '%s\n' "$pe_x" | grep -i 'entry point' | awk '{print $NF}' | head -1)
+  [[ -z "$oep_hex" || ! "$oep_hex" =~ ^0x ]] && { check_result_none "PE entry point"; return; }
+
+  local oep=$(( 16#${oep_hex#0x} ))
+  log_value "Entry point:" "0x$oep_hex (decimal: $oep)"
+
+  # Find which section the OEP falls in
+  local oep_section=""
+  local pe_h
+  pe_h=$(objdump -h "$f" 2>/dev/null)
+
+  while IFS=$'\t' read -r sname size vma offset; do
+    [[ -z "$sname" ]] && continue
+    local s_vma=$(( 16#${vma#0x} ))
+    local s_size=$(( 16#${size#0x} ))
+    local s_end=$(( s_vma + s_size ))
+    if (( oep >= s_vma && oep < s_end )); then
+      oep_section="$sname"
+      break
+    fi
+  done < <(printf '%s\n' "$pe_h" | grep -E '^\s+[0-9]' | awk '{printf "%s\t%s\t%s\t%s\n", $2, $3, $4, $6}')
+
+  if [[ -n "$oep_section" ]]; then
+    log_value "OEP section:" "$oep_section"
+
+    local exec_sections="\.text|\.code|\.rtext|\.init|\.fini|\.plt|\.wtext"
+    if printf '%s\n' "$oep_section" | grep -Eq "$exec_sections"; then
+      log_dim "  OEP in executable section ($oep_section) - normal"
+      check_result_none "PE entry point"
+    else
+      finding_detailed \
+        "INTERESTING" \
+        "$CATEGORY_ANTI_FORENSICS" \
+        "PE entry point in non-executable section - possible packer/stub" \
+        "$f" \
+        "The PE entry point (0x$oep_hex) falls in section '$oep_section', which is not a typical executable section. Normal PE executables have OEP in .text. OEP in .data/.rsrc/.bss/.rdata suggests a packer stub, self-modifying code, or a loader that unpacks to a different location at runtime." \
+        "MEDIUM" \
+        --evidence "OEP: 0x$oep_hex in section '$oep_section'" \
+        --recommend "Run in sandbox to catch unpacked OEP" \
+        --recommend "Dump process memory at runtime for unpacked code" \
+        --recommend "Check for known packer signatures"
+    fi
+  else
+    log_dim "  Could not map OEP to a section"
+    check_result_none "PE entry point"
+  fi
+}
+
+# ─── PE overlay data detection ──────────────────────────────────────────────
+# Data after the last section end is "overlay" — common in installers, droppers,
+# and appended payloads.
+_exec_check_pe_overlay() {
+  local f="$1"
+  report_check_header "PE overlay detection"
+
+  if ! cmd_exists objdump; then
+    warn "objdump not available — PE overlay check skipped"
+    return
+  fi
+
+  local pe_h
+  pe_h=$(objdump -h "$f" 2>/dev/null)
+
+  if printf '%s\n' "$pe_h" | grep -qiE '(not a valid|file format not recognized|file truncated)'; then
+    check_result_none "PE overlay"
+    return
+  fi
+
+  local file_size
+  file_size=$(stat -c%s "$f" 2>/dev/null || echo 0)
+  [[ "$file_size" -eq 0 ]] && { check_result_none "PE overlay"; return; }
+
+  # Find last section's end on disk (offset + size)
+  local last_disk_end=0
+  while IFS=$'\t' read -r sname size vma offset; do
+    [[ -z "$sname" ]] && continue
+    local s_offset=$(( 16#${offset#0x} ))
+    local s_size=$(( 16#${size#0x} ))
+    local s_end=$(( s_offset + s_size ))
+    (( s_end > last_disk_end )) && last_disk_end=$s_end
+  done < <(printf '%s\n' "$pe_h" | grep -E '^\s+[0-9]' | awk '{printf "%s\t%s\t%s\t%s\n", $2, $3, $4, $6}')
+
+  local overlay_size=$(( file_size - last_disk_end ))
+  log_value "Last section disk end:" "$last_disk_end bytes"
+  log_value "File size:" "$file_size bytes"
+  log_value "Overlay (appended data):" "$overlay_size bytes"
+
+  if (( overlay_size > 0 )); then
+    local overlay_pct=$(( overlay_size * 100 / file_size ))
+    log_value "Overlay percentage:" "${overlay_pct}% of file"
+
+    if (( overlay_pct > 30 )); then
+      finding_detailed \
+        "INTERESTING" \
+        "$CATEGORY_HIDDEN_DATA" \
+        "Significant PE overlay data detected - possible appended payload" \
+        "$f" \
+        "$overlay_size bytes ($overlay_pct% of file) of data exist after the last PE section ends. This is commonly seen in installers, self-extracting archives, droppers with appended payloads, or malware that appends data to a legitimate binary." \
+        "MEDIUM" \
+        --evidence "Overlay size: $overlay_size bytes ($overlay_pct% of file)" \
+        --evidence "Last section ends at: $last_disk_end bytes" \
+        --recommend "Extract overlay data and analyze separately" \
+        --recommend "Check overlay for executable/malicious content via strings" \
+        --recommend "Compare file size against known-good version"
+    elif (( overlay_size > 256 )); then
+      log_dim "  Small overlay ($overlay_size bytes) - may be certificate table or padding"
+      check_result_none "PE overlay"
+    else
+      check_result_none "PE overlay"
+    fi
+  else
+    check_result_none "PE overlay"
+  fi
+}
+
+# ─── TLS callback detection ──────────────────────────────────────────────────
+# TLS callbacks execute before the entry point — used for anti-analysis.
+_exec_check_pe_tls() {
+  local f="$1"
+  report_check_header "PE TLS callback detection"
+
+  if ! cmd_exists objdump; then
+    warn "objdump not available — PE TLS check skipped"
+    return
+  fi
+
+  local pe_x
+  pe_x=$(objdump -x "$f" 2>/dev/null)
+
+  if printf '%s\n' "$pe_x" | grep -qiE '(not a valid|file format not recognized|file truncated)'; then
+    check_result_none "PE TLS"
+    return
+  fi
+
+  # Check for TLS directory in the optional header
+  local tls_present
+  tls_present=$(printf '%s\n' "$pe_x" | grep -ic 'TLS')
+
+  if (( tls_present > 0 )); then
+    finding_detailed \
+      "INTERESTING" \
+      "$CATEGORY_ANTI_FORENSICS" \
+      "PE has TLS (Thread Local Storage) directory - callbacks execute before entry point" \
+      "$f" \
+      "The PE optional header contains a TLS directory. TLS callbacks execute before the main entry point and are commonly used for anti-debugging, anti-analysis, and early initialization by packers and malware. Each callback runs in sequence before OEP." \
+      "MEDIUM" \
+      --evidence "TLS directory present in PE optional header ($tls_present reference(s))" \
+      --recommend "Extract and analyze TLS callback functions" \
+      --recommend "Set breakpoints on TLS callbacks in debugger" \
+      --recommend "Check callback code for anti-debug or unpacking logic"
+  else
+    check_result_none "PE TLS callbacks"
+  fi
+}
+
+# ─── ELF structural analysis ────────────────────────────────────────────────
+# ELF executables get deeper analysis: program headers, dynamic section,
+# symbol table, and architecture details.
+_exec_check_elf() {
+  local f="$1"
+  report_check_header "ELF structural analysis"
+
+  if ! cmd_exists readelf; then
+    warn "readelf not available — ELF analysis skipped"
+    return
+  fi
+
+  local elf_h
+  elf_h=$(readelf -h "$f" 2>/dev/null)
+
+  if printf '%s\n' "$elf_h" | grep -qiE '(not an ELF|invalid)'; then
+    check_result_none "ELF analysis"
+    return
+  fi
+
+  # Basic ELF identification
+  local elf_class elf_data elf_type elf_machine
+  elf_class=$(printf '%s\n' "$elf_h" | grep -i 'Class:' | awk '{print $2}')
+  elf_data=$(printf '%s\n' "$elf_h" | grep -i 'Data:' | awk '{print $2}')
+  elf_type=$(printf '%s\n' "$elf_h" | grep -i 'Type:' | awk '{print $2}')
+  elf_machine=$(printf '%s\n' "$elf_h" | grep -i 'Machine:' | awk '{print $2}')
+
+  log_value "ELF class:" "${elf_class:-unknown} bit"
+  log_value "Data encoding:" "${elf_data:-unknown}"
+  log_value "Type:" "${elf_type:-unknown}"
+  log_value "Machine:" "${elf_machine:-unknown}"
+
+  # Program headers
+  local ph
+  ph=$(readelf -l "$f" 2>/dev/null | grep -E 'LOAD|GNU_STACK|GNU_RELRO|GNU_NOLOAD' | head -n 20)
+  if [[ -n "$ph" ]]; then
+    local load_count
+    load_count=$(printf '%s\n' "$ph" | grep -c 'LOAD' || true)
+    log_value "LOAD segments:" "$load_count"
+
+    # Check GNU_STACK for executable stack (NX bypass)
+    if printf '%s\n' "$ph" | grep -q 'GNU_STACK'; then
+      if printf '%s\n' "$ph" | grep 'GNU_STACK' | grep -q 'E'; then
+        finding_detailed \
+          "INTERESTING" \
+          "$CATEGORY_ANTI_FORENSICS" \
+          "ELF has executable stack (GNU_STACK with E flag)" \
+          "$f" \
+          "The ELF program header marks the stack as executable (GNU_STACK with E/executable flag). This disables NX protection and allows stack-based shellcode execution - a common indicator of exploits or malware." \
+          "MEDIUM" \
+          --evidence "GNU_STACK flags include executable (E)" \
+          --recommend "Investigate why stack execution is required" \
+          --recommend "Check for shellcode or JIT spray patterns"
+      else
+        log_dim "  Stack is non-executable (NX enabled) - normal"
+      fi
+    fi
+
+    # Check GNU_RELRO (Full RELRO = GOT protection)
+    if printf '%s\n' "$ph" | grep -q 'GNU_RELRO'; then
+      log_dim "  Full RELRO present - GOT protection enabled"
+    else
+      log_dim "  No RELRO - GOT not protected"
+    fi
+  fi
+
+  # Dynamic section
+  local dyn
+  dyn=$(readelf -d "$f" 2>/dev/null | head -n 50)
+  if [[ -n "$dyn" ]]; then
+    local needed_libs
+    needed_libs=$(printf '%s\n' "$dyn" | grep -i 'NEEDED' | awk '{print $NF}' | sort -u)
+    if [[ -n "$needed_libs" ]]; then
+      local lib_count
+      lib_count=$(printf '%s\n' "$needed_libs" | grep -c . || true)
+      log_value "Shared libraries:" "$lib_count unique"
+      playbook_output "Dynamic dependencies (NEEDED)" "$needed_libs" 15
+    fi
+
+    # Check for unusual library count
+    local lib_count
+    lib_count=$(printf '%s\n' "$needed_libs" | grep -c . || true)
+    if (( lib_count > 10 )); then
+      finding_detailed \
+        "INTERESTING" \
+        "$CATEGORY_ANTI_FORENSICS" \
+        "ELF links to many shared libraries - possible bundling or complexity" \
+        "$f" \
+        "This ELF binary links against $lib_count shared libraries, which is a relatively high count. Many libraries may indicate a complex application or bundling of functionality - worth examining for unusual dependencies." \
+        "LOW" \
+        --evidence "Library count: $lib_count" \
+        --recommend "Review library list for unexpected or suspicious dependencies"
+    fi
+  fi
+
+  # Symbol table
+  local sym_count
+  sym_count=$(readelf -s "$f" 2>/dev/null | grep -cE '^[ ]+[0-9]+:' || true)
+  if [[ -n "$sym_count" ]] && [[ "$sym_count" != "0" ]]; then
+    log_value "Symbols:" "$sym_count entries"
+    if (( sym_count < 10 )); then
+      log_dim "  Very few symbols - binary may be stripped or statically linked"
+    fi
+  else
+    log_dim "  No symbol table - binary is likely stripped"
+  fi
+
+  check_result_none "ELF structural analysis"
+}
+
+
 playbook_executable() {
   local f="$1"
 
@@ -495,9 +920,15 @@ playbook_executable() {
   _exec_check_type "$f"
   _exec_check_hashes "$f"
   _exec_check_pe "$f"
+  _exec_check_pe_timestamp "$f"
+  _exec_check_pe_section_names "$f"
+  _exec_check_pe_entry_point "$f"
+  _exec_check_pe_overlay "$f"
+  _exec_check_pe_tls "$f"
   _exec_check_imports "$f"
   _exec_check_strings "$f"
   _exec_check_signature "$f"
   _exec_check_packing "$f"
   _exec_check_resources "$f"
+  _exec_check_elf "$f"
 }
