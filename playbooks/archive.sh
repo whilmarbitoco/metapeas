@@ -511,6 +511,151 @@ _archive_check_encryption() {
   fi
 }
 
+# ─── Polyglot detection: file valid as multiple formats ─────────────────────
+_archive_check_polyglot() {
+  local f="$1"
+  report_check_header "Polyglot detection"
+
+  local ext="${f##*.}"
+  ext="${ext,,}"
+  local file_size
+  file_size=$(stat -c%s "$f" 2>/dev/null || echo 0)
+  [[ "$file_size" -lt 16 ]] && { check_result_none "Polyglot detection"; return; }
+
+  # Magic byte signatures for common formats (hex, case-insensitive scan)
+  # ZIP:  PK\x03\x04 / PK\x05\x06 / PK\x07\x08 (50 4B 03 04 / 05 06 / 07 08)
+  # RAR:  Rar!\x1a\x07 (52 61 72 21 1A 07)
+  # 7z:   37 7A BC AF 27 1C
+  # GIF:  GIF8 (47 49 46 38)
+  # PNG:  \x89 PNG \r\n \x1a \n (89 50 4E 47 0D 0A 1A 0A)
+  # PDF:  %PDF (25 50 44 46)
+  # BMP:  BM (42 4D)
+  # JPEG: \xFF\xD8\xFF (FF D8 FF)
+  # ELF:  \x7F ELF (7F 45 4C 46)
+  # PE/MZ: MZ (4D 5A)
+  local polyglot_found=""
+
+  # Scan first 4KB + tail 512 bytes for magic bytes
+  local scan_offsets
+  mapfile -t scan_offsets < <(seq 0 512 4096)
+  local tail_off=$(( file_size > 512 ? file_size - 512 : 0 ))
+  scan_offsets+=($tail_off)
+
+  local off bytes m
+  for off in "${scan_offsets[@]}"; do
+    (( off >= file_size )) && continue
+    bytes=$(xxd -p -l 8 -s "$off" "$f" 2>/dev/null | tr -d ' \n')
+    [[ -z "$bytes" ]] && continue
+    # Case-insensitive magic match
+    local upper="${bytes^^}"
+    case "$upper" in
+      504B0304|504B0506|504B0708)
+        [[ "$ext" == "zip" || "$ext" == "jar" || "$ext" == "apk" ]] && continue
+        polyglot_found="${polyglot_found}${polyglot_found:+ }${off}:ZIP(PK)"
+        ;;
+      526172211A07*)
+        [[ "$ext" == "rar" ]] && continue
+        polyglot_found="${polyglot_found}${polyglot_found:+ }${off}:RAR"
+        ;;
+      377ABCAF271C*)
+        [[ "$ext" == "7z" ]] && continue
+        polyglot_found="${polyglot_found}${polyglot_found:+ }${off}:7Z"
+        ;;
+      47494638*)
+        [[ "$ext" == "gif" ]] && continue
+        polyglot_found="${polyglot_found}${polyglot_found:+ }${off}:GIF8"
+        ;;
+      89504E470D0A1A0A*)
+        [[ "$ext" == "png" ]] && continue
+        polyglot_found="${polyglot_found}${polyglot_found:+ }${off}:PNG"
+        ;;
+      25504446*)
+        [[ "$ext" == "pdf" ]] && continue
+        polyglot_found="${polyglot_found}${polyglot_found:+ }${off}:%PDF"
+        ;;
+      424D*)
+        [[ "$ext" == "bmp" ]] && continue
+        polyglot_found="${polyglot_found}${polyglot_found:+ }${off}:BMP"
+        ;;
+      FFD8FF*)
+        [[ "$ext" == "jpg" || "$ext" == "jpeg" ]] && continue
+        polyglot_found="${polyglot_found}${polyglot_found:+ }${off}:JPEG"
+        ;;
+      7F454C46*)
+        [[ "$ext" == "elf" ]] && continue
+        polyglot_found="${polyglot_found}${polyglot_found:+ }${off}:ELF"
+        ;;
+      4D5A*)
+        [[ "$ext" == "exe" || "$ext" == "dll" || "$ext" == "sys" ]] && continue
+        polyglot_found="${polyglot_found}${polyglot_found:+ }${off}:MZ/PE"
+        ;;
+    esac
+  done
+
+  if [[ -n "$polyglot_found" ]]; then
+    finding_detailed \
+      "INTERESTING" \
+      "$CATEGORY_ANTI_FORENSICS" \
+      "Polyglot file detected — valid as multiple formats" \
+      "$f" \
+      "Magic bytes for a format different from the file extension were found at offsets within the file. The file may be a polyglot — valid as multiple formats simultaneously (e.g., GIF+JAR = GIFAR, MIME multipart embeds). Polyglots can bypass format-based filters and hide payloads in less-scrutinized format layers." \
+      "MEDIUM" \
+      --evidence "Polyglot indicators (offset:format):" \
+      --evidence "$polyglot_found" \
+      --recommend "Analyze each detected format independently" \
+      --recommend "Extract content per format layer" \
+      --recommend "Beware of malformed/incomplete secondary-format structures — may be decoys"
+  else
+    check_result_none "Polyglot detection"
+  fi
+}
+
+# ─── Identical timestamps: mass-created archive signal ──────────────────────
+_archive_check_identical_timestamps() {
+  local f="$1"
+  report_check_header "Identical timestamps analysis"
+  local listing=""
+  case "${f,,}" in
+    *.zip|*.jar|*.apk) cmd_exists unzip && listing=$(unzip -l "$f" 2>/dev/null) ;;
+    *.7z) cmd_exists 7z && listing=$(7z l "$f" 2>/dev/null) ;;
+    *.rar) cmd_exists unrar && listing=$(unrar l "$f" 2>/dev/null) ;;
+  esac
+  [[ -z "$listing" ]] && { check_result_none "Identical timestamps"; return; }
+  local dates
+  dates=$(printf '%s\n' "$listing" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}' | sort -u)
+  local date_count
+  date_count=$(printf '%s\n' "$dates" | grep -c . || true)
+  if [[ "$date_count" -eq 1 ]] && [[ -n "$dates" ]]; then
+    local unique_date entry_count
+    unique_date=$(printf '%s\n' "$dates" | head -1)
+    entry_count=$(printf '%s\n' "$listing" | grep -cE '^\s' || true)
+    finding_detailed       "INTERESTING"       "$CATEGORY_ANTI_FORENSICS"       "All archive entries share identical timestamp"       "$f"       "All $entry_count entries share the same timestamp ($unique_date). This suggests batch creation — common in automated download tools, malware dropper packaging, or mass-creation farms."       "LOW"       --evidence "All entries timestamped: $unique_date"       --evidence "Entry count: $entry_count"       --recommend "Compare against known acquisition/creation time"
+  else
+    log_value "Unique timestamps:" "$date_count distinct dates"
+    check_result_none "Identical timestamps"
+  fi
+}
+
+# ─── Archive depth / recursion tracking ─────────────────────────────────────
+_archive_check_depth() {
+  local f="$1"
+  report_check_header "Archive nesting depth"
+  if (( RECURSE )); then
+    local max_depth="${RECURSE_DEPTH:-0}"
+    log_value "Max nesting depth:" "$max_depth"
+    if (( max_depth > 3 )); then
+      finding_detailed         "INTERESTING"         "$CATEGORY_IMPACT"         "Deeply nested archive structure"         "$f"         "Archive recursion depth $max_depth. Deep nesting is characteristic of archive bombs, obfuscation chains, and multi-stage delivery."         "MEDIUM"         --evidence "Nesting depth: $max_depth"         --recommend "Review each layer individually"         --recommend "Check compression ratios at each depth"         --recommend "Verify cumulative expanded size against resources"
+    elif (( max_depth > 1 )); then
+      log_dim "  Moderate nesting (depth $max_depth)"
+    else
+      check_result_none "Archive nesting depth"
+    fi
+  else
+    log_dim "  Recursion disabled — depth unavailable"
+    check_result_none "Archive nesting depth"
+  fi
+}
+
 playbook_archive() {
   local f="$1"
   local work="$TMPROOT/archive-$RANDOM"
@@ -523,11 +668,14 @@ playbook_archive() {
   log_value "SHA256:" "$(sha256 "$f")"
 
   _archive_check_integrity "$f"
+  _archive_check_polyglot "$f"
   _archive_check_contents "$f"
   _archive_check_suspicious "$f"
   _archive_check_paths "$f"
   _archive_check_timestamps "$f"
+  _archive_check_identical_timestamps "$f"
   _archive_check_encryption "$f"
+  _archive_check_depth "$f"
 
   if (( RECURSE )); then
     local extract_dir="$work/extracted"
