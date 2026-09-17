@@ -89,8 +89,8 @@
 | 🔴 High | steghide dependency for JPEG steganography extraction — steghide detect/extract is the core JPEG stego check | [NEEDS_TOOL] — steghide binary |
 | 🟡 Medium | No stegseek brute-force extraction — steghide with empty password may fail; stegseek brute-forces wordlists against JPEG stego | [NEEDS_TOOL] — stegseek binary + wordlist |
 | 🟡 Medium | No metadata forgery detection — creation date after modification date, software field mismatches, GPS coordinate consistency checks | [IMPLEMENTABLE] — exiftool output cross-field parsing |
-| 🟡 Medium | No JPEG EXIF thumbnail analysis — thumbnails stored in EXIF can contain hidden data or differ from main image (evidence of editing) | [IMPLEMENTABLE] — extract EXIF thumbnail via dd at offset, analyze separately |
-| 🟢 Low | No GIF/animated image analysis — frame count, frame metadata, hidden frames in animated GIFs | [IMPLEMENTABLE] — GIF header parsing via xxd/dd for frame count + frame separator detection |
+| ✅ Done | _image_check_jpeg_thumbnail: scans APP1/EXIF segments for "Exif" marker, detects embedded JPEG thumbnail signatures (FF D8 FF) within EXIF region (offsets 100-102400), flags potential hidden data in metadata thumbnails | [IMPLEMENTED in 94b2cdc] |
+| ✅ Done | _image_check_gif_frames: parses GIF block structure (image descriptors, GCE frame delays, comment extensions, app extensions, trailer), reports frame count, flags multi-frame >10 and extension blocks as hidden-data carriers | [IMPLEMENTED in 94b2cdc] |
 | 🟢 Low | No histogram/statistical analysis for steganographic detection — chi-square analysis, RS analysis are standard stego detection techniques | [NEEDS_TOOL] — zsteg handles some; advanced stats need specialized tools |
 
 ---
@@ -250,7 +250,7 @@
 | 🔴 High severity gaps | 9 |
 | 🟡 Medium severity gaps | 32 |
 | 🟢 Low severity gaps | 24 |
-| ✅ Done (implemented) | 9 |
+| ✅ Done (implemented) | 10 |
 | **Total gaps** | **65** |
 | [IMPLEMENTABLE] (bash) | ~38 |
 | [NEEDS_TOOL] (external binary) | ~27 |
@@ -264,9 +264,10 @@
 | 3 | ntfs.sh | ✅ Improved | 3b42082 |
 | 4 | video.sh | ✅ Improved | caa14b4 |
 | 5 | audio.sh | ✅ Improved | 25caa2f |
-|| 6 | archive.sh | ✅ Improved | 27d1366 |
-|| 7 | document.sh | ✅ Improved | 29c6b72 |
-|| 8 | executable.sh | ✅ Improved | cb00360 |
+| 6 | archive.sh | ✅ Improved | 27d1366 |
+| 7 | document.sh | ✅ Improved | 29c6b72 |
+| 8 | executable.sh | ✅ Improved | cb00360 |
+| 9 | image.sh | ✅ Improved | 94b2cdc |
 
 ## Common Recurring Tool Dependencies
 
