@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# MetaPEAS Rules — Text / System Log File Analysis
+# Condition thresholds for log findings
+
+RULE_BRUTE_FORCE_SSH() {
+  local failure_count="$1"
+  local unique_sources="$2"
+  # Flag if >10 failures from a single source or >25 total across any sources
+  [[ "$failure_count" -gt 25 ]] || [[ "$unique_sources" -eq 1 && "$failure_count" -gt 10 ]]
+}
+RULE_BRUTE_FORCE_SSH_SEVERITY="POTENTIAL"
+RULE_BRUTE_FORCE_SSH_CATEGORY="INITIAL_ACCESS"
+RULE_BRUTE_FORCE_SSH_TITLE="SSH brute-force indicators"
+RULE_BRUTE_FORCE_SSH_ASSESSMENT="Multiple SSH authentication failures detected — consistent with brute-force or credential-stuffing against SSH services."
+RULE_BRUTE_FORCE_SSH_CONFIDENCE="MEDIUM"
+
+RULE_SUDO_ABUSE() {
+  local sudo_user="$1"
+  local target_user="$2"
+  # Flag sudo to root by non-root user, or sudo to other accounts
+  [[ "$target_user" == "root" && "$sudo_user" != "root" ]]
+}
+RULE_SUDO_ABUSE_SEVERITY="POTENTIAL"
+RULE_SUDO_ABUSE_CATEGORY="PRIVILEGE_ESCALATION"
+RULE_SUDO_ABUSE_TITLE="Sudo to root detected"
+RULE_SUDO_ABUSE_ASSESSMENT="A non-root user executed commands with sudo privileges targeting root — review whether this is authorized administrative activity or unauthorized privilege escalation."
+RULE_SUDO_ABUSE_CONFIDENCE="MEDIUM"
+
+RULE_SUSPICIOUS_CURL_WGET() {
+  local cmdline="$1"
+  # Curl/wget fetching an executable or piping to shell
+  if printf '%s' "$cmdline" | grep -aqiE '(?:curl|wget)\\b.*\\.(?:exe|bin|sh|py|pl|rb|php|jsp|asp|aspx|war|dll|msi|bat|cmd|vbs|ps1)\\b' ||
+     printf '%s' "$cmdline" | grep -aqiE '(?:curl|wget)\\b.*[>\\|]\\s*(?:bash|sh|sudo|python|perl|ruby|nc|exec)'; then
+    return 0
+  fi
+  return 1
+}
+RULE_SUSPICIOUS_CURL_WGET_SEVERITY="HIGH"
+RULE_SUSPICIOUS_CURL_WGET_CATEGORY="EXECUTION"
+RULE_SUSPICIOUS_CURL_WGET_TITLE="Suspicious download and execution pattern"
+RULE_SUSPICIOUS_CURL_WGET_ASSESSMENT="Log records a curl or wget command fetching an executable or piping output directly to a shell interpreter — a common malware delivery pattern."
+RULE_SUSPICIOUS_CURL_WGET_CONFIDENCE="HIGH"
+
+RULE_SERVICE_TAMPERING() {
+  local cmdline="$1"
+  # systemctl stop/disable on security-relevant services
+  if printf '%s' "$cmdline" | grep -aqiE 'systemctl\\s+(stop|disable|mask)\\s+(?:sshd|firewalld|ufw|iptables|auditd|rsyslog|syslog|security)'; then
+    return 0
+  fi
+  return 1
+}
+RULE_SERVICE_TAMPERING_SEVERITY="HIGH"
+RULE_SERVICE_TAMPERING_CATEGORY="PERSISTENCE"
+RULE_SERVICE_TAMPERING_TITLE="Security service tampering"
+RULE_SERVICE_TAMPERING_ASSESSMENT="A command was logged that stops, disables, or masks a security-critical system service — a common defender-evasion technique."
+RULE_SERVICE_TAMPERING_CONFIDENCE="HIGH"
+
+RULE_SENSITIVE_FILE_ACCESS() {
+  local accessed_path="$1"
+  case "$accessed_path" in
+    */etc/shadow|*/etc/passwd|*/etc/sudoers|*/etc/group|*/etc/security/*|
+    */SAM|*/SECURITY|*/SYSTEM|*/NTDS.dit|
+    */.env|*/.aws/credentials|*/wp-config.php|*/web.config|
+    */database.yml|*/application.properties|*/settings.py|
+    */id_rsa|*/id_ed25519|*/id_dsa|*/id_ecdsa|
+    */pg_hba.conf)
+    return 0 ;;
+  esac
+  return 1
+}
+RULE_SENSITIVE_FILE_ACCESS_SEVERITY="HIGH"
+RULE_SENSITIVE_FILE_ACCESS_CATEGORY="COLLECTION"
+RULE_SENSITIVE_FILE_ACCESS_TITLE="Sensitive file access logged"
+RULE_SENSITIVE_FILE_ACCESS_ASSESSMENT="A log entry records access to a sensitive system or credential file — this may indicate credential harvesting, reconnaissance, or data collection activity."
+RULE_SENSITIVE_FILE_ACCESS_CONFIDENCE="HIGH"

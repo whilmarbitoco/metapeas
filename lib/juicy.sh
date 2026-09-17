@@ -166,7 +166,8 @@ JUICY_MODULE_EXTRA[linux]=""
 JUICY_MODULE_EXTRA[windows]=""
 JUICY_MODULE_EXTRA[executable]="pwrsh_cmds sys_paths web_attacks"
 JUICY_MODULE_EXTRA[archive]=""
-
+JUICY_MODULE_EXTRA[evtx]="evtx_cmdline evtx_service_binary evtx_account"
+JUICY_MODULE_EXTRA[logs]="log_cmdline log_ip_cluster log_sensitive_path"
 JUICY_GROUP_LABEL[http_auth]="HTTP basic/bearer auth"
 JUICY_GROUP_SEV[http_auth]="HIGH"
 JUICY_GROUP_CAT[http_auth]="CREDENTIAL_ACCESS"
@@ -196,6 +197,37 @@ JUICY_GROUP_LABEL[macro_secrets]="Office macro secret handling"
 JUICY_GROUP_SEV[macro_secrets]="INTERESTING"
 JUICY_GROUP_CAT[macro_secrets]="COLLECTION"
 JUICY_GROUP_RE[macro_secrets]='\b(vbPassword|OpenTextFile|ReadLine|StrReverse|GetSetting|GetEnv)\b'
+
+# ─── EVTX-specific juicy patterns ────────────────────────────────────────────
+JUICY_GROUP_LABEL[evtx_cmdline]="Suspicious process command line in EVTX"
+JUICY_GROUP_SEV[evtx_cmdline]="HIGH"
+JUICY_GROUP_CAT[evtx_cmdline]="EXECUTION"
+JUICY_GROUP_RE[evtx_cmdline]='(?i)(?:powershell|pwsh|cmd|wmic|certutil|bitsadmin|mshta|cscript|wscript|reg|net|whoami|ipconfig|nslookup|ping|tracert|arp|netstat|tasklist|systeminfo)\b[^\r\n]{0,80}\s+(?:-[a-z0-9]\s+)?(?:-[a-z0-9]\s+[^\r\n]{4,120}|[^\r\n]{4,120})'
+
+JUICY_GROUP_LABEL[evtx_service_binary]="Suspicious service binary path in EVTX"
+JUICY_GROUP_SEV[evtx_service_binary]="HIGH"
+JUICY_GROUP_CAT[evtx_service_binary]="PERSISTENCE"
+JUICY_GROUP_RE[evtx_service_binary]='(?i)(?:C:\\Users\\[^\\]+\\AppData\\|C:\\Users\\Public\\|C:\\Windows\\Temp\\|C:\\ProgramData\\|\\.\\Temp\\|\\.\\Downloads\\)[^\r\n]{4,120}\.(?:exe|dll|scr|com|bat|cmd|ps1|vbs|msi)'
+
+JUICY_GROUP_LABEL[evtx_account]="Account creation/modification in EVTX"
+JUICY_GROUP_SEV[evtx_account]="INTERESTING"
+JUICY_GROUP_CAT[evtx_account]="RECONNAISSANCE"
+JUICY_GROUP_RE[evtx_account]='(?i)(?:TargetUserName|SubjectUserName|NewTargetUserName|PrivilegeList|MemberName)\b[^\r\n]{0,40}\b[A-Za-z0-9_\-]{3,64}'
+
+JUICY_GROUP_LABEL[log_cmdline]="Suspicious command in text log"
+JUICY_GROUP_SEV[log_cmdline]="HIGH"
+JUICY_GROUP_CAT[log_cmdline]="EXECUTION"
+JUICY_GROUP_RE[log_cmdline]='(?i)(?:curl|wget|python[23]?\b|perl\b|ruby\b|php\b|bash\s+-c|sh\s+-c|nc\b|ncat|\bnmap\b)\b[^\r\n]{0,80}(?:\.(?:exe|bin|sh|py|pl|rb|php|jsp|asp|aspx|war)|[>|]\s*(?:bash|sh|sudo|python|perl|ruby|nc)|-[a-z]\s+[^\r\n]{4,120}|[^\r\n]{4,120})'
+
+JUICY_GROUP_LABEL[log_ip_cluster]="Repeated IP address in log"
+JUICY_GROUP_SEV[log_ip_cluster]="INTERESTING"
+JUICY_GROUP_CAT[log_ip_cluster]="RECONNAISSANCE"
+JUICY_GROUP_RE[log_ip_cluster]='\b(?:\d{1,3}\.){3}\d{1,3}\b'
+
+JUICY_GROUP_LABEL[log_sensitive_path]="Sensitive file access in log"
+JUICY_GROUP_SEV[log_sensitive_path]="HIGH"
+JUICY_GROUP_CAT[log_sensitive_path]="COLLECTION"
+JUICY_GROUP_RE[log_sensitive_path]='(?i)(?:/etc/(?:shadow|passwd|sudoers|group|security)|/proc/(?:self/)?(?:environ|cmdline)|SAM|SECURITY|SYSTEM|NTDS\.dit|\.env|\.aws/credentials|wp-config\.php|web\.config|database\.yml|application\.properties|settings\.py|id_rsa|id_ed25519|pg_hba\.conf)\b'
 
 # ─── Group Selection ────────────────────────────────────────────────────────
 JUICY_BASE_GROUPS="flags ssh_keys cloud_keys jwt_bearer secrets passwords connection_uris hashes"

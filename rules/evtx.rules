@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# MetaPEAS Rules — EVTX (Windows Event Log) Analysis
+# Condition thresholds for EVTX findings
+
+RULE_LOGON_FAILURE_SPIKE() {
+  local failure_count="$1"
+  local window_hours="${2:-6}"
+  # Flag if >20 failures in the default 6-hour window
+  [[ "$failure_count" -gt 20 ]]
+}
+RULE_LOGON_FAILURE_SPIKE_SEVERITY="POTENTIAL"
+RULE_LOGON_FAILURE_SPIKE_CATEGORY="INITIAL_ACCESS"
+RULE_LOGON_FAILURE_SPIKE_TITLE="High volume of logon failures"
+RULE_LOGON_FAILURE_SPIKE_ASSESSMENT="Multiple failed logon attempts detected in a short window — consistent with brute-force or password-spraying activity."
+RULE_LOGON_FAILURE_SPIKE_CONFIDENCE="MEDIUM"
+
+RULE_SUSPICIOUS_PROCESS_CREATE() {
+  local cmdline="$1"
+  # Matches cmdline containing certutil, bitsadmin, wmic, powershell -enc, mshta, cscript, reg save
+  if printf '%s' "$cmdline" | grep -aqiE '(?:certutil|bitsadmin|wmic|powershell|pwsh|mshta|cscript|wscript)\\b.*-(?:enc|urlcache|transfer|execute)|reg\\s+save\\s+(?:hklm|hku)'; then
+    return 0
+  fi
+  return 1
+}
+RULE_SUSPICIOUS_PROCESS_CREATE_SEVERITY="HIGH"
+RULE_SUSPICIOUS_PROCESS_CREATE_CATEGORY="EXECUTION"
+RULE_SUSPICIOUS_PROCESS_CREATE_TITLE="Suspicious process creation command"
+RULE_SUSPICIOUS_PROCESS_CREATE_ASSESSMENT="Process creation event references a command pattern commonly associated with fileless execution, payload download, or persistence — warrants immediate investigation."
+RULE_SUSPICIOUS_PROCESS_CREATE_CONFIDENCE="HIGH"
+
+RULE_SERVICE_INSTALL_SUSPICIOUS_PATH() {
+  local image_path="$1"
+  case "$image_path" in
+    *\\Temp\\*|*\\AppData\\*|*\\Downloads\\*|*\\Public\\*|*\\Users\\*\\Local\\Temp\\*) return 0 ;;
+  esac
+  return 1
+}
+RULE_SERVICE_INSTALL_SUSPICIOUS_PATH_SEVERITY="HIGH"
+RULE_SERVICE_INSTALL_SUSPICIOUS_PATH_CATEGORY="PERSISTENCE"
+RULE_SERVICE_INSTALL_SUSPICIOUS_PATH_TITLE="Service installed from suspicious path"
+RULE_SERVICE_INSTALL_SUSPICIOUS_PATH_ASSESSMENT="A Windows service was installed with an executable located in a user-writable or temporary directory — a common persistence technique."
+RULE_SERVICE_INSTALL_SUSPICIOUS_PATH_CONFIDENCE="HIGH"
+
+RULE_ACCOUNT_CREATION() {
+  local created_by="$1"
+  local target_user="$2"
+  # Flag account creation events — assess against known admin activity
+  [[ -n "$created_by" && -n "$target_user" ]]
+}
+RULE_ACCOUNT_CREATION_SEVERITY="POTENTIAL"
+RULE_ACCOUNT_CREATION_CATEGORY="PERSISTENCE"
+RULE_ACCOUNT_CREATION_TITLE="New account created"
+RULE_ACCOUNT_CREATION_ASSESSMENT="A new user account was created on the system. If unexpected, this may indicate attacker persistence or lateral movement preparation."
+RULE_ACCOUNT_CREATION_CONFIDENCE="MEDIUM"
+
+RULE_LOG_CLEARING() {
+  local event_id="$1"
+  [[ "$event_id" == "1102" ]]
+}
+RULE_LOG_CLEARING_SEVERITY="HIGH"
+RULE_LOG_CLEARING_CATEGORY="ANTI_FORENSICS"
+RULE_LOG_CLEARING_TITLE="Security log cleared"
+RULE_LOG_CLEARING_ASSESSMENT="The Windows Security event log was cleared (Event ID 1102). This is a deliberate anti-forensics action and indicates the actor was aware of logging."
+RULE_LOG_CLEARING_CONFIDENCE="HIGH"
+
+RULE_POWERSHELL_ENCODED() {
+  local script_block="$1"
+  # Encoded PowerShell commands (Base64 -enc style) in script block logging
+  if printf '%s' "$script_block" | grep -aqiE '^\\s*[A-Za-z0-9+/=]{20,}\\s*$' ||
+     printf '%s' "$script_block" | grep -aqiE '[- ev]{0,20}-[eE][nN][cC][ \\t]'; then
+    return 0
+  fi
+  return 1
+}
+RULE_POWERSHELL_ENCODED_SEVERITY="HIGH"
+RULE_POWERSHELL_ENCODED_CATEGORY="EXECUTION"
+RULE_POWERSHELL_ENCODED_TITLE="Encoded PowerShell command execution"
+RULE_POWERSHELL_ENCODED_ASSESSMENT="PowerShell script block logging captured an encoded command — a common technique to obfuscate malicious intent from casual inspection."
+RULE_POWERSHELL_ENCODED_CONFIDENCE="HIGH"

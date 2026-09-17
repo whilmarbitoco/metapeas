@@ -11,7 +11,7 @@ APT_PKGS=(
   exiftool binwalk steghide
   ntfs-3g e2fsprogs gdisk qemu-utils testdisk
   file unzip tar util-linux xz-utils bzip2 gzip
-  gcc make python3-pip pipx ruby ruby-dev
+  jq libxml2-utils gcc make python3-pip pipx ruby ruby-dev
 )
 
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -83,11 +83,25 @@ else
 fi
 
 echo ""
+echo "=== Installing evtx_dump (Rust EVTX parser) ==="
+if have evtx_dump; then
+  echo "evtx_dump already present"
+elif have wget; then
+  EVTX_DUMP_URL="https://github.com/omerbenamram/evtx/releases/download/v0.8.2/evtx_dump-v0.8.2-x86_64-unknown-linux-gnu"
+  if wget -qO /usr/local/bin/evtx_dump "$EVTX_DUMP_URL" 2>/dev/null && chmod +x /usr/local/bin/evtx_dump; then
+    echo "evtx_dump installed"
+  else
+    echo "evtx_dump install FAILED"
+  fi
+else
+  echo "wget missing; cannot auto-install evtx_dump"
+fi
+echo ""
 echo "=== Still missing (checked against playbook requirements) ==="
 MISSING=0
 for tool in binwalk exiftool tshark capinfos fls mmls fsstat istat icat tsk_recover \
             sgdisk fdisk oleid unrar 7z pngcheck zsteg steghide stegseek \
-            foremost ffprobe pdfinfo pdftotext objdump mediainfo; do
+            foremost ffprobe pdfinfo pdftotext objdump mediainfo jq; do
   if ! have "$tool"; then
     printf '  - %s\n' "$tool"
     MISSING=1

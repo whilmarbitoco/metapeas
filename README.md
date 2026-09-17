@@ -65,8 +65,9 @@ metapeas --no-recurse <artifact>
 ## Supported playbooks
 
 - **Disk images / filesystems** — partition analysis, NTFS (MFT, USN, ADS, timestamps, Recycle Bin), deleted data recovery
-- **Windows artifacts** — Prefetch, Amcache, Shimcache, Event Logs, Registry (Run keys, services), LNK, Jump Lists, Browser history, SRUM
+- **Windows artifacts** — Prefetch, Amcache, Shimcache, Event Logs (EVTX), Registry (Run keys, services), LNK, Jump Lists, Browser history, SRUM
 - **Linux filesystem** — auth logs, cron, systemd, SSH, shell history, persistence mechanisms
+- **Text / system logs** — syslog, Apache/Nginx, JSON/CSV logs, SSH brute-force, sudo abuse, suspicious curl/wget, service tampering, sensitive file access
 - **PCAP / PCAPNG** — protocol hierarchy, DNS tunneling detection, HTTP analysis, TLS beaconing, SMB lateral movement, credential extraction
 - **Images and steganography** — metadata, structure validation, appended data, PNG chunks, LSB analysis, steghide/stegseek
 - **Audio** — container analysis, embedded data, signal patterns, format-specific checks
@@ -98,6 +99,8 @@ metapeas --no-recurse <artifact>
 **Executables:** `objdump`, `strings`
 
 **Databases:** `strings`/`od` (built-in); `sqlite3` optional for manual export/verification
+
+**Logs / EVTX:** `evtx_dump` (Rust EVTX parser), `jq` (JSON log filtering)
 
 ## Philosophy
 

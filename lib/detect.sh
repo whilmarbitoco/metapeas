@@ -72,6 +72,8 @@ _extension_type() {
     *.sh|*.bash|*.zsh|*.csh|*.ksh)                         echo "executable" ;;
     *.py|*.pl|*.rb|*.js)                                   echo "executable" ;;
     *.ps1|*.psm1|*.psd1|*.bat|*.cmd|*.vbs|*.vbe|*.js|*.wsf|*.hta) echo "executable" ;;
+    *.evtx)                                                 echo "evtx" ;;
+    *.log|*.txt|*.audit|*.syslog|*.messages)               echo "log" ;;
     *)                                                      echo "unknown" ;;
   esac
 }
@@ -88,6 +90,8 @@ _file_cmd_type() {
   elif printf '%s' "$desc" | grep -Eiq 'PDF|Microsoft Word|Microsoft Excel|Microsoft PowerPoint|OpenDocument|Rich Text'; then echo "document"
   elif printf '%s' "$desc" | grep -Eiq 'PE32|PE32\+|ELF|executable|script|text.*executable'; then echo "executable"
   elif printf '%s' "$desc" | grep -Eiq 'SQLite|database'; then echo "database"
+  elif printf '%s' "$desc" | grep -Eiq 'Windows Event Log|EVTX|event log'; then echo "evtx"
+  elif printf '%s' "$desc" | grep -Eiq 'ASCII text|UTF-8 Unicode text|text file'; then echo "log"
   else echo "unknown"
   fi
 }
