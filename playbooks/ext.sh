@@ -19,6 +19,7 @@ playbook_ext() {
   _ext_check_superblock "$f" "$sectors"
   _ext_check_file_listing "$f" "$sectors"
   _ext_check_setuid "$f" "$sectors"
+  _ext_check_deleted_entries "$f" "$sectors"
   _ext_check_orphaned "$f" "$sectors"
   _ext_check_timeline "$f" "$work" "$sectors" "$plabel"
 }
@@ -79,6 +80,29 @@ _ext_check_superblock() {
     block_mode="extents (ext4 extent trees)"
   fi
   playbook_facts "Block addressing" "$block_mode"
+
+  # ── Filesystem UUID ─────────────────────────────────────────────────────────
+  # The ext4 superblock carries a 128-bit UUID that is unique per filesystem
+  # and survives format/reinstall on the same partition. It's useful for
+  # correlating multiple disk images, snapshots, or VM clones that share the
+  # same origin — and for ruling out unrelated filesystems that happen to
+  # share a label or mount point.
+  local fs_uuid
+  fs_uuid=$(printf '%s\n' "$fs_out" | grep -i 'UUID\|Filesystem UUID' | head -1 | sed 's/.*: *//')
+  if [[ -n "$fs_uuid" ]]; then
+    playbook_facts "Filesystem UUID" "$fs_uuid"
+  fi
+
+  # ── Flex block group / feature flags ───────────────────────────────────────
+  # ext4 feature flags tell the examiner which advanced structures are present:
+  # flex_bg (flex block groups), 64bit (supports >2TiB/16TiB), dir_index
+  # (htree hashed directories), metadata_csum (per-inode checksums), etc.
+  # These affect what recovery and timeline techniques are viable.
+  local features
+  features=$(printf '%s\n' "$fs_out" | grep -iE 'Feature|features|flex|64bit|dir_index|metadata_csum|extent|resize|dir_nlink' | head -10)
+  if [[ -n "$features" ]]; then
+    playbook_facts "Feature flags" "$(printf '%s\n' "$features" | tr '\n' ', ' | sed 's/,*$//')"
+  fi
 
   # Quick-mode EXAMINE facts pane
   playbook_facts "Filesystem" "$version"

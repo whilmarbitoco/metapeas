@@ -14,6 +14,9 @@ playbook_audio() {
   # ─── Container / Codec ────────────────────────────────────────────────────
   _audio_check_container "$f" "$work"
 
+  # ─── Metadata claims vs actual data cross-check ──────────────────────────
+  _audio_check_metadata_crosscheck "$f" "$work"
+
   # ─── Metadata ─────────────────────────────────────────────────────────────
   _audio_check_metadata "$f" "$work"
 
@@ -193,9 +196,184 @@ _audio_check_appended() {
   fi
 }
 
+# ─── Metadata claims vs actual data cross-check ──────────────────────────────
+_audio_check_metadata_crosscheck() {
+  local f="$1" work="$2"
+  report_check_header "Metadata vs data cross-check"
+  if ! cmd_exists ffprobe; then
+    log_dim "  ffprobe not available — cannot cross-check"
+    return
+  fi
+  local probe
+  probe=$(ffprobe -v quiet -print_format json -show_format -show_streams "$f" 2>/dev/null)
+  [[ -z "$probe" ]] && { log_dim "  ffprobe produced no output — skipping"; return; }
+  local actual_codec actual_br actual_sr actual_ch actual_dur actual_fmt file_size
+  actual_codec=$(printf '%s' "$probe" | python3 -c 'import json,sys
+try:
+  d=json.load(sys.stdin)
+  for s in d.get("streams",[]):
+    if s.get("codec_type")=="audio":
+      print(s.get("codec_name",""))
+      break
+except: print("")' 2>/dev/null)
+  actual_br=$(printf '%s' "$probe" | python3 -c 'import json,sys
+try:
+  d=json.load(sys.stdin)
+  print(d.get("format",{}).get("bit_rate",""))
+except: print("")' 2>/dev/null)
+  actual_sr=$(printf '%s' "$probe" | python3 -c 'import json,sys
+try:
+  d=json.load(sys.stdin)
+  for s in d.get("streams",[]):
+    if s.get("codec_type")=="audio":
+      print(s.get("sample_rate",""))
+      break
+except: print("")' 2>/dev/null)
+  actual_ch=$(printf '%s' "$probe" | python3 -c 'import json,sys
+try:
+  d=json.load(sys.stdin)
+  for s in d.get("streams",[]):
+    if s.get("codec_type")=="audio":
+      print(s.get("channels",""))
+      break
+except: print("")' 2>/dev/null)
+  actual_dur=$(printf '%s' "$probe" | python3 -c 'import json,sys
+try:
+  d=json.load(sys.stdin)
+  print(d.get("format",{}).get("duration",""))
+except: print("")' 2>/dev/null)
+  actual_fmt=$(printf '%s' "$probe" | python3 -c 'import json,sys
+try:
+  d=json.load(sys.stdin)
+  print(d.get("format",{}).get("format_name",""))
+except: print("")' 2>/dev/null)
+  file_size=$(size_bytes "$f")
+  local mismatches=0
+  local magic
+  magic=$(file_magic "$f")
+  if [[ -n "$magic" ]] && [[ -n "$actual_fmt" ]]; then
+    local magic_norm fmt_norm
+    magic_norm=$(printf '%s' "$magic" | tr '[:upper:]' '[:lower:]')
+    fmt_norm=$(printf '%s' "$actual_fmt" | tr '[:upper:]' '[:lower:]')
+    case "$magic_norm" in
+      *wav*) [[ "$fmt_norm" != *wav* ]] && { log_value "Format mismatch" "magic=$magic vs ffprobe=$actual_fmt"; mismatches=$((mismatches+1)); } ;;
+      *mp3*|*mpeg*) [[ "$fmt_norm" != *mp3* && "$fmt_norm" != *mpeg* && "$fmt_norm" != *mp2* ]] && { log_value "Format mismatch" "magic=$magic vs ffprobe=$actual_fmt"; mismatches=$((mismatches+1)); } ;;
+      *flac*) [[ "$fmt_norm" != *flac* ]] && { log_value "Format mismatch" "magic=$magic vs ffprobe=$actual_fmt"; mismatches=$((mismatches+1)); } ;;
+      *aac*) [[ "$fmt_norm" != *aac* && "$fmt_norm" != *adts* && "$fmt_norm" != *mp4a* && "$fmt_norm" != *mpeg4* ]] && { log_value "Format mismatch" "magic=$magic vs ffprobe=$actual_fmt"; mismatches=$((mismatches+1)); } ;;
+      *ape*|*mac*) [[ "$fmt_norm" != *ape* && "$fmt_norm" != *mac* ]] && { log_value "Format mismatch" "magic=$magic vs ffprobe=$actual_fmt"; mismatches=$((mismatches+1)); } ;;
+      *ogg*|*vorbis*) [[ "$fmt_norm" != *ogg* && "$fmt_norm" != *vorbis* ]] && { log_value "Format mismatch" "magic=$magic vs ffprobe=$actual_fmt"; mismatches=$((mismatches+1)); } ;;
+    esac
+  fi
+  if cmd_exists exiftool; then
+    local claimed_br
+    claimed_br=$(exiftool -bitrate -p '$Bitrate' "$f" 2>/dev/null | tr -d '[:space:]')
+    if [[ -n "$claimed_br" ]] && [[ -n "$actual_br" ]]; then
+      if (( claimed_br != actual_br )); then
+        log_value "Bitrate mismatch" "claimed=$claimed_br bps vs actual=$actual_br bps"
+        finding_detailed \
+          "MEDIUM" \
+          "$CATEGORY_ANTI_FORENSICS" \
+          "Audio bitrate metadata mismatch" \
+          "$f" \
+          "Metadata claims bitrate of $claimed_br bps but ffprobe calculates $actual_br bps from actual frame data. Can indicate re-encoded file with spoofed metadata, header manipulation to disguise encoding, or corrupted bitrate field." \
+          "MEDIUM" \
+          --evidence "Claimed bitrate (metadata): $claimed_br bps" \
+          --evidence "Actual bitrate (ffprobe): $actual_br bps" \
+          --recommend "Investigate the source of the bitrate claim (ID3 frame, XING header, or external manifest)" \
+          --recommend "Verify whether the file was re-encoded after metadata was set" \
+          --recommend "Check other metadata fields for consistency"
+        mismatches=$((mismatches+1))
+      else
+        log_dim "  Bitrate consistent: $actual_br bps (metadata agrees)"
+      fi
+    fi
+    local claimed_sr
+    claimed_sr=$(exiftool -sample_rate -p '$SampleRate' "$f" 2>/dev/null | tr -d '[:space:]')
+    if [[ -n "$claimed_sr" ]] && [[ -n "$actual_sr" ]]; then
+      if (( claimed_sr != actual_sr )); then
+        log_value "Sample rate mismatch" "claimed=$claimed_sr Hz vs actual=$actual_sr Hz"
+        finding_detailed \
+          "HIGH" \
+          "$CATEGORY_ANTI_FORENSICS" \
+          "Audio sample rate metadata mismatch" \
+          "$f" \
+          "Metadata claims sample rate of $claimed_sr Hz but ffprobe reads $actual_sr Hz from actual stream data. Can indicate header tampering, file edited to change playback speed without updating container, or metadata corruption." \
+          "HIGH" \
+          --evidence "Claimed sample rate (metadata): $claimed_sr Hz" \
+          --evidence "Actual sample rate (ffprobe): $actual_sr Hz" \
+          --recommend "Verify the source of the sample rate claim" \
+          --recommend "Check if the file was resampled or header-tampered after original encoding" \
+          --recommend "Extract and compare raw audio data characteristics"
+        mismatches=$((mismatches+1))
+      else
+        log_dim "  Sample rate consistent: $actual_sr Hz (metadata agrees)"
+      fi
+    fi
+    local claimed_ch
+    claimed_ch=$(exiftool -channels -p '$Channels' "$f" 2>/dev/null | tr -d '[:space:]')
+    if [[ -n "$claimed_ch" ]] && [[ -n "$actual_ch" ]]; then
+      if (( claimed_ch != actual_ch )); then
+        log_value "Channel count mismatch" "claimed=$claimed_ch vs actual=$actual_ch"
+        finding_detailed \
+          "MEDIUM" \
+          "$CATEGORY_ANTI_FORENSICS" \
+          "Audio channel count metadata mismatch" \
+          "$f" \
+          "Metadata claims $claimed_ch channel(s) but ffprobe detects $actual_ch channel(s). Can indicate metadata spoofing, channel-layout change without metadata update, or multi-channel file described as stereo/mono." \
+          "MEDIUM" \
+          --evidence "Claimed channels (metadata): $claimed_ch" \
+          --evidence "Actual channels (ffprobe): $actual_ch" \
+          --recommend "Check the metadata source for channel count claims" \
+          --recommend "Verify whether the file was channel-mixed after original encoding"
+        mismatches=$((mismatches+1))
+      else
+        log_dim "  Channel count consistent: $actual_ch (metadata agrees)"
+      fi
+    fi
+  fi
+  if [[ -n "$actual_br" ]] && [[ -n "$actual_dur" ]]; then
+    local expected_bytes ratio
+    expected_bytes=$(( actual_br * actual_dur / 8 ))
+    ratio=$(awk -v fb="$file_size" -v eb="$expected_bytes" 'BEGIN {
+      if (eb > 0) printf "%.2f", fb/eb; else print "0"
+    }')
+    if awk -v r="$ratio" 'BEGIN { if (r > 1.30 || r < 0.70) exit 0; else exit 1 }'; then
+      log_value "Size/duration ratio anomaly" "file=$file_size bytes, expected ~$expected_bytes bytes (ratio $ratio)"
+      finding_detailed \
+        "MEDIUM" \
+        "$CATEGORY_HIDDEN_DATA" \
+        "Audio file size inconsistent with codec bitrate and duration" \
+        "$f" \
+        "Based on actual bitrate ($actual_br bps) and duration ($actual_dur s), expected file size is ~$expected_bytes bytes, but actual is $file_size bytes (ratio $ratio). Deviations >30% suggest appended data (ratio >1.30), truncated/padded stream (ratio <0.70), or bitrate/duration reporting inaccuracy." \
+        "MEDIUM" \
+        --evidence "Bitrate: $actual_br bps" \
+        --evidence "Duration: $actual_dur s" \
+        --evidence "Expected size: ~$expected_bytes bytes" \
+        --evidence "Actual size: $file_size bytes" \
+        --evidence "Ratio: $ratio" \
+        --recommend "Check for appended data beyond the audio stream" \
+        --recommend "Verify duration and bitrate measurements are accurate" \
+        --recommend "Extract and inspect bytes beyond expected stream end"
+    else
+      log_dim "  Size/duration ratio normal: $ratio (within 70-130%)"
+    fi
+  fi
+  local ext="${f,,}"
+  if [[ "$ext" == *.wav ]] || [[ "$magic" == *wav* ]]; then
+    _audio_check_wav_riff_crosscheck "$f"
+  fi
+  if (( mismatches == 0 )); then
+    log_dim "  All metadata claims consistent with actual stream data"
+  else
+    log_value "Metadata mismatches found" "$mismatches"
+  fi
+}
+
 # ─── WAV RIFF Chunk Integrity ──────────────────────────────────────────────
 _audio_check_wav_appended() {
   local f="$1" work="$2" file_size="$3"
+
+  # RIFF header: bytes 0-3 = 'RIFF', bytes 4-7 = chunk size (includes everything after byte 8)
 
   # RIFF header: bytes 0-3 = 'RIFF', bytes 4-7 = chunk size (includes everything after byte 8)
   local riff_size_hex riff_size
@@ -244,6 +422,15 @@ _audio_check_format_specific() {
     *.mp3)
       _audio_check_mp3 "$f" "$work"
       ;;
+    *.flac)
+      _audio_check_flac "$f" "$work"
+      ;;
+    *.ape|*ape)
+      _audio_check_ape "$f" "$work"
+      ;;
+    *.aac)
+      _audio_check_aac "$f" "$work"
+      ;;
   esac
 }
 
@@ -257,8 +444,6 @@ _audio_check_wav() {
   riff_marker=$(xxd -p -l 4 "$f" 2>/dev/null)
   fmt_marker=$(xxd -p -s 8 -l 8 "$f" 2>/dev/null)
   data_marker=$(xxd -p -s 12 -l 4 "$f" 2>/dev/null)
-
-  # Verify RIFF header
   if [[ "$riff_marker" != "52494646" ]]; then
     finding_detailed \
       "HIGH" \
