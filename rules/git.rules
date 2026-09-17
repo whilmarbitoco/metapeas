@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# MetaPEAS Rules — Git Repository Forensics
+# Condition thresholds for Git forensics findings
+
+RULE_GIT_UNREACHABLE_COUNT() {
+  local count="${1:-0}"
+  # Flag if >20 unreachable objects — may indicate history rewriting
+  (( count > 20 ))
+}
+RULE_GIT_UNREACHABLE_COUNT_SEVERITY="POTENTIAL"
+RULE_GIT_UNREACHABLE_COUNT_CATEGORY="ANTI_FORENSICS"
+RULE_GIT_UNREACHABLE_COUNT_TITLE="High count of unreachable Git objects"
+RULE_GIT_UNREACHABLE_COUNT_ASSESSMENT="A large number of Git objects are not reachable from any branch, tag, or reflog. This may indicate deliberate history rewriting (git filter-branch, rebase, orphaned commits) or a repository with significant abandoned development artifacts."
+RULE_GIT_UNREACHABLE_COUNT_CONFIDENCE="MEDIUM"
+
+RULE_GIT_DANGLING_BLOB_SECRETS() {
+  # Triggered when dangling blobs were extracted — juicy scan will catch secrets
+  # The rule fires when there are dangling blobs and juicy found hits
+  local blob_count="${1:-0}"
+  local secret_hit="${2:-0}"
+  (( blob_count > 0 && secret_hit > 0 ))
+}
+RULE_GIT_DANGLING_BLOB_SECRETS_SEVERITY="HIGH"
+RULE_GIT_DANGLING_BLOB_SECRETS_CATEGORY="CREDENTIAL_ACCESS"
+RULE_GIT_DANGLING_BLOB_SECRETS_TITLE="Secrets found in dangling Git blobs"
+RULE_GIT_DANGLING_BLOB_SECRETS_ASSESSMENT="Secrets, credentials, or sensitive data were found in Git objects that are no longer reachable from any branch or tag. These objects were likely removed from history but their content persists in the .git object store."
+RULE_GIT_DANGLING_BLOB_SECRETS_CONFIDENCE="HIGH"
+
+RULE_GIT_SUSPICIOUS_COMMIT_MSGS() {
+  local suspicious_count="${1:-0}"
+  (( suspicious_count > 0 ))
+}
+RULE_GIT_SUSPICIOUS_COMMIT_MSGS_SEVERITY="POTENTIAL"
+RULE_GIT_SUSPICIOUS_COMMIT_MSGS_CATEGORY="ANTI_FORENSICS"
+RULE_GIT_SUSPICIOUS_COMMIT_MSGS_TITLE="Suspicious commit messages detected"
+RULE_GIT_SUSPICIOUS_COMMIT_MSGS_ASSESSMENT="Commit messages contain keywords associated with history manipulation (force push, rebase, reset, filter-branch) or secrets (password, key, token, credential). These may indicate attempts to hide activity or accidentally committed sensitive data."
+RULE_GIT_SUSPICIOUS_COMMIT_MSGS_CONFIDENCE="MEDIUM"
+
+RULE_GIT_DELETED_SENSITIVE_FILES() {
+  local deleted_count="${1:-0}"
+  local sensitive_recovered="${2:-0}"
+  (( deleted_count > 0 && sensitive_recovered > 0 ))
+}
+RULE_GIT_DELETED_SENSITIVE_FILES_SEVERITY="HIGH"
+RULE_GIT_DELETED_SENSITIVE_FILES_CATEGORY="COLLECTION"
+RULE_GIT_DELETED_SENSITIVE_FILES_TITLE="Sensitive files deleted from Git history"
+RULE_GIT_DELETED_SENSITIVE_FILES_ASSESSMENT="Files containing sensitive data were found to have been deleted from the repository history. The content was recovered from earlier commits and may still exist in dangling objects."
+RULE_GIT_DELETED_SENSITIVE_FILES_CONFIDENCE="HIGH"
+
+RULE_GIT_LARGE_BLOBS() {
+  local large_blob_threshold="${1:-1048576}"  # 1MB default
+  local blob_count="${2:-0}"
+  (( blob_count > 0 ))
+}
+RULE_GIT_LARGE_BLOBS_SEVERITY="INTERESTING"
+RULE_GIT_LARGE_BLOBS_CATEGORY="HIDDEN_DATA"
+RULE_GIT_LARGE_BLOBS_TITLE="Large blobs in Git repository"
+RULE_GIT_LARGE_BLOBS_ASSESSMENT="The repository contains large blob objects (>1MB) that may embed binaries, media, or uncompressed secrets. Large blobs increase repository size and may contain data not visible in the working tree."
+RULE_GIT_LARGE_BLOBS_CONFIDENCE="MEDIUM"
+
+RULE_GIT_EMPTY_COMMIT_MSGS() {
+  local empty_count="${1:-0}"
+  (( empty_count > 0 ))
+}
+RULE_GIT_EMPTY_COMMIT_MSGS_SEVERITY="INTERESTING"
+RULE_GIT_EMPTY_COMMIT_MSGS_CATEGORY="ANTI_FORENSICS"
+RULE_GIT_EMPTY_COMMIT_MSGS_TITLE="Empty commit messages"
+RULE_GIT_EMPTY_COMMIT_MSGS_ASSESSMENT="Some commits have empty or missing commit messages. While this can be benign, empty messages can also indicate automated or obfuscated activity."
+RULE_GIT_EMPTY_COMMIT_MSGS_CONFIDENCE="LOW"

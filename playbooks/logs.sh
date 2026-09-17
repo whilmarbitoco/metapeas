@@ -142,9 +142,9 @@ _logs_quick_format() {
       ;;
     apache)
       local status_2xx status_4xx status_5xx
-      status_2xx=$(grep -cE '" 2[0-9]{2} ' "$f" 2>/dev/null || echo 0)
-      status_4xx=$(grep -cE '" 4[0-9]{2} ' "$f" 2>/dev/null || echo 0)
-      status_5xx=$(grep -cE '" 5[0-9]{2} ' "$f" 2>/dev/null || echo 0)
+      status_2xx=$(grep -cE '" 2[0-9]{2} ' "$f" 2>/dev/null || true)
+      status_4xx=$(grep -cE '" 4[0-9]{2} ' "$f" 2>/dev/null || true)
+      status_5xx=$(grep -cE '" 5[0-9]{2} ' "$f" 2>/dev/null || true)
       log_value "2xx responses" "$status_2xx"
       log_value "4xx responses" "$status_4xx"
       log_value "5xx responses" "$status_5xx"

@@ -28,6 +28,7 @@ Usage: metapeas [options] <file|directory> [...]
 Options:
   --quick             High-value first-pass checks only (default; fast)
   --deep              Enable all checks including expensive analysis (binwalk, LSB stego, sleuthkit)
+  --git               Git repository forensics mode — analyze .git directory only
   --json              Emit machine-readable JSON report
   --quiet             Show findings and summary only
   --output DIR        Store extracted artifacts and report data in DIR
@@ -47,6 +48,8 @@ Examples:
   metapeas --quick capture.pcap
   metapeas --deep --json --output ./report suspicious.zip
   metapeas ./evidence/
+  metapeas --git /path/to/repo
+  metapeas --git ./
 USAGE
 }
 
@@ -63,12 +66,14 @@ NO_COLOR="${NO_COLOR:-0}"
 JUICY_SCAN=1
 JUICE_MAX_MB=512
 MACMODE=0
+GIT=0
 TARGETS=()
 
 while (($#)); do
   case "$1" in
     --quick)       MODE="quick"; shift ;;
     --deep)        MODE="deep"; shift ;;
+    --git)         GIT=1; shift ;;
     --json)        JSON=1; shift ;;
     --quiet)       QUIET=1; shift ;;
     --output)      OUT="${2:-}"; [[ -n "$OUT" ]] || die "--output requires a directory"; OUT_GIVEN=1; export OUT_GIVEN; shift 2 ;;
@@ -116,12 +121,29 @@ fi
 for target in "${TARGETS[@]}"; do
   [[ -e "$target" ]] || { warn "Target does not exist: $target"; continue; }
 
-  run_target "$target"
-
-  if (( JSON )); then
-    local_hash=""
-    [[ -f "$target" ]] && local_hash=$(sha256 "$target")
-    printf '%s\t%s\t%s\t%s\n' "$target" "$LAST_TYPE" "$(file_magic "$target")" "$local_hash" >> "$TMPROOT/targets.tsv"
+  if (( GIT )); then
+    # Git forensics mode: bypass artifact detection, dispatch directly to git playbook
+    source "$ROOT/playbooks/git.sh" 2>/dev/null
+    section "GIT FORENSICS"
+    info "Target: $target"
+    info "Mode:    Git repository forensics (--git)"
+    playbook_git "$target"
+    ARTIFACTS=$((ARTIFACTS + 1))
+    LAST_TYPE="git"
+    if (( JSON )); then
+      local_hash=""
+      [[ -d "$target" ]] && local_hash=$(sha256 "$target/.git" 2>/dev/null || true)
+      [[ -z "$local_hash" ]] && [[ -f "$target" ]] && local_hash=$(sha256 "$target")
+      [[ -z "$local_hash" ]] && local_hash=$(sha256 "$target")
+      printf '%s\t%s\t%s\t%s\n' "$target" "git" "Git repository" "$local_hash" >> "$TMPROOT/targets.tsv"
+    fi
+  else
+    run_target "$target"
+    if (( JSON )); then
+      local_hash=""
+      [[ -f "$target" ]] && local_hash=$(sha256 "$target")
+      printf '%s\t%s\t%s\t%s\n' "$target" "$LAST_TYPE" "$(file_magic "$target")" "$local_hash" >> "$TMPROOT/targets.tsv"
+    fi
   fi
 done
 
