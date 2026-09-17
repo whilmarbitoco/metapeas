@@ -101,10 +101,10 @@
 |---|---|---|
 | 🟡 Medium | No auditd log analysis (ausearch/aureport) — auditd EXECVE records are the closest Linux equivalent to Windows process-creation auditing; professional workflows query auditd for execve, file access, and syscall events | [NEEDS_TOOL] — auditd must be configured pre-incident; ausearch/aureport are part of auditd package |
 | 🟡 Medium | No systemd journal (journalctl) binary journal parsing — journal files under /var/log/journal/ are binary and queryable with journalctl; attackers clearing text logs may miss journal data | [NEEDS_TOOL] — journalctl binary for offline journal file parsing (journalctl --file) |
-| 🟢 Low | No package manager log analysis (/var/log/dpkg.log, /var/log/yum.log, RPM database) — establishes whether suspicious binaries arrived via package install or were dropped independently | [IMPLEMENTABLE] — fls path matching + icat extraction + strings/grep for package log patterns |
-| 🟢 Low | No wtmp/btmp analysis via last/lastb — binary login history databases; attackers clearing auth.log may miss wtmp/btmp records | [IMPLEMENTABLE] — fls path matching for /var/log/wtmp and /var/log/btmp; extract with icat, parse with last/lastb if available (or strings + grep for basic login records) |
-| 🟢 Low | No LD_PRELOAD or PAM module persistence detection — /etc/ld.so.preload and modified PAM modules (/etc/pam.d/, /lib/security/) are rootkit indicators | [IMPLEMENTABLE] — fls path matching + icat content check for ld.so.preload and pam.d files |
-| 🟢 Low | No at/cron.daily/cron.hourly/cron.weekly/anacron persistence coverage — cron persistence is checked via /etc/cron.* and spool but anacron and per-interval directories are separate | [IMPLEMENTABLE] — add fls grep patterns for anacron, cron.daily, cron.hourly, cron.weekly |
+| ✅ Done | _linux_check_package_logs: detects dpkg/yum/dnf/apt logs, scans for curl/wget/temp-path references indicating non-standard package installs | [IMPLEMENTED in 50c3295] |
+| ✅ Done | _linux_check_wtmp: finds wtmp/btmp binary login databases, estimates entry counts from file size (384-byte utmp records), flags large btmp as brute-force indicator, strings fallback when last/lastb unavailable | [IMPLEMENTED in 50c3295] |
+| ✅ Done | _linux_check_ld_preload: checks /etc/ld.so.preload for shared library injection (rootkit indicator), scans PAM config for non-standard modules | [IMPLEMENTED in 50c3295] |
+| ✅ Done | _linux_check_anacron: parses anacrontab + per-interval cron dirs (daily/hourly/weekly/monthly), flags suspicious scripts in each | [IMPLEMENTED in 50c3295] |
 
 ---
 
@@ -250,7 +250,7 @@
 | 🔴 High severity gaps | 9 |
 | 🟡 Medium severity gaps | 32 |
 | 🟢 Low severity gaps | 24 |
-| ✅ Done (implemented) | 10 |
+| ✅ Done (implemented) | 11 |
 | **Total gaps** | **65** |
 | [IMPLEMENTABLE] (bash) | ~38 |
 | [NEEDS_TOOL] (external binary) | ~27 |
@@ -268,6 +268,7 @@
 | 7 | document.sh | ✅ Improved | 29c6b72 |
 | 8 | executable.sh | ✅ Improved | cb00360 |
 | 9 | image.sh | ✅ Improved | 94b2cdc |
+| 10 | linux.sh | ✅ Improved | 50c3295 |
 
 ## Common Recurring Tool Dependencies
 
