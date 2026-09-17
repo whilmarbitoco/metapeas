@@ -244,6 +244,15 @@ _audio_check_format_specific() {
     *.mp3)
       _audio_check_mp3 "$f" "$work"
       ;;
+    *.flac)
+      _audio_check_flac "$f" "$work"
+      ;;
+    *.ape|*ape)
+      _audio_check_ape "$f" "$work"
+      ;;
+    *.aac)
+      _audio_check_aac "$f" "$work"
+      ;;
   esac
 }
 
