@@ -95,6 +95,38 @@ _logs_classify() {
     return
   fi
 
+  # Elasticsearch JSON: "@timestamp" + "_index" fields
+  if printf '%s' "$first50" | grep -qE '"@timestamp"|"_index"'; then
+    echo "es_json" > "$work/log_fmt"
+    log_value "Format" "Elasticsearch JSON"
+    log_dim "  Elasticsearch bulk JSON format detected"
+    return
+  fi
+
+  # Splunk JSON: "_raw" or "sourcetype" fields
+  if printf '%s' "$first50" | grep -qE '"_raw"|"sourcetype"'; then
+    echo "splunk_json" > "$work/log_fmt"
+    log_value "Format" "Splunk JSON"
+    log_dim "  Splunk JSON event format detected"
+    return
+  fi
+
+  # CloudWatch Logs JSON: "timestamp" + "message" fields
+  if printf '%s' "$first50" | grep -qE '"timestamp".*"message"'; then
+    echo "cloudwatch_json" > "$work/log_fmt"
+    log_value "Format" "CloudWatch JSON"
+    log_dim "  CloudWatch Logs JSON format detected"
+    return
+  fi
+
+  # journald JSON export: "PRIORITY" field
+  if printf '%s' "$first50" | grep -qE '"PRIORITY"'; then
+    echo "journald_json" > "$work/log_fmt"
+    log_value "Format" "journald JSON export"
+    log_dim "  systemd journald JSON export format detected"
+    return
+  fi
+
   # Raw text fallback
   echo "text" > "$work/log_fmt"
   log_value "Format" "Plain text (unstructured)"
@@ -160,6 +192,24 @@ _logs_quick_format() {
       local event_count
       event_count=$(grep -cE '<Event' "$f" 2>/dev/null || echo 0)
       log_value "Event records" "$event_count"
+      ;;
+    es_json)
+      local ec; ec=$(grep -cE '"@timestamp"' "$f" 2>/dev/null || echo 0)
+      log_value "ES documents" "$ec"
+      local ei; ei=$(grep -oE '"_index" *: *"[^"]+"' "$f" 2>/dev/null | sort -u | head -5 | sed 's/.*: *"//;s/"$//' | tr '\n' ', ' | sed 's/, *$//')
+      [[ -n "$ei" ]] && log_value "Indices (sample)" "$ei"
+      ;;
+    splunk_json)
+      local sc; sc=$(grep -cE '"_raw"' "$f" 2>/dev/null || echo 0)
+      log_value "Splunk events" "$sc"
+      ;;
+    cloudwatch_json)
+      local cc; cc=$(grep -cE '"message"' "$f" 2>/dev/null || echo 0)
+      log_value "CloudWatch events" "$cc"
+      ;;
+    journald_json)
+      local jc; jc=$(grep -cE '"MESSAGE"' "$f" 2>/dev/null || echo 0)
+      log_value "Journald entries" "$jc"
       ;;
   esac
 }
@@ -320,6 +370,12 @@ _logs_deep() {
   if declare -F juicy_scan >/dev/null 2>&1; then
     juicy_scan "$f" "logs"
   fi
+
+  # ─── Timeline gap / tampering detection ────────────────────────────────────
+  _logs_check_timeline "$f" "$work" "$fmt"
+
+  # ─── Windows Event XML structured parsing ──────────────────────────────────
+  _logs_parse_windows_xml "$f" "$work" "$fmt"
 }
 
 # ─── Auth failure deep analysis ──────────────────────────────────────────────
@@ -700,4 +756,63 @@ _logs_deep_cmdline() {
     juicy_scan "$cmd_tmp" "logs"
     rm -f "$cmd_tmp"
   fi
+}
+# ─── Timeline gap / tampering detection ──────────────────────────────────────
+_logs_check_timeline() {
+  local f="$1" work="$2" fmt="${3:-unknown}"
+  local threshold="${4:-3600}"
+  report_check_header "Timeline gap analysis (threshold: ${threshold}s)"
+  local total_lines; total_lines=$(wc -l < "$f" 2>/dev/null || echo 0)
+  (( total_lines < 10 )) && { check_result_none "Timeline gaps"; return; }
+  local epochs="$work/timestamps.tsv"; : > "$epochs"
+  case "$fmt" in
+    syslog)
+      local yr; yr=$(date +%Y)
+      grep -oE '^[A-Z][a-z]{2}\s+[0-9]{1,2}\s+[0-9]{2}:[0-9]{2}:[0-9]{2}' "$f" 2>/dev/null |
+        while read -r ts; do date -d "$yr $ts" +%s 2>/dev/null; done >> "$epochs" ;;
+    apache)
+      grep -oE '\[[0-9]{2}/[A-Z][a-z]{2}/[0-9]{4}:[0-9]{2}:[0-9]{2}:[0-9]{2}' "$f" 2>/dev/null |
+        while read -r ts; do ts="${ts#\[}"; date -d "$ts" +%s 2>/dev/null; done >> "$epochs" ;;
+    json|es_json|splunk_json|cloudwatch_json|journald_json)
+      if cmd_exists jq; then
+        jq -r 'def try_ts($v): if($v|test("^[0-9]{4}-")) then($v|strptime("%Y-%m-%dT%H:%M:%S%z")|mktime//empty) elif($v|test("^[0-9]{10,13}$"))then(if($v|length)==13 then($v|tonumber/1000|floor)else($v|tonumber)end) else empty end; try_ts(.timestamp)//try_ts(."@timestamp")//try_ts(.datetime)//try_ts(.time)//try_ts(."_time")//empty' "$f" 2>/dev/null >> "$epochs"
+      else
+        grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}' "$f" 2>/dev/null |
+          while read -r ts; do date -d "$ts" +%s 2>/dev/null; done >> "$epochs"
+      fi ;;
+    windows_xml)
+      grep -oE 'TimeCreated SystemTime="[^"]+"' "$f" 2>/dev/null |
+        grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}' |
+        while read -r ts; do date -d "$ts" +%s 2>/dev/null; done >> "$epochs" ;;
+    *)
+      grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}' "$f" 2>/dev/null |
+        while read -r ts; do date -d "$ts" +%s 2>/dev/null; done >> "$epochs" ;;
+  esac
+  local ec; ec=$(grep -cE '^[0-9]+$' "$epochs" 2>/dev/null || echo 0)
+  log_value "Timestamps extracted" "$ec"
+  (( ec < 2 )) && { check_result_none "Timeline gaps"; return; }
+  sort -n "$epochs" > "$work/sorted.tsv"
+  local gaps="$work/gaps.txt"; : > "$gaps"
+  local prev="" count=0 max_gap=0 max_info=""
+  while read -r ep; do
+    [[ -z "$ep" || ! "$ep" =~ ^[0-9]+$ ]] && continue
+    if [[ -n "$prev" ]]; then
+      local g=$(( ep - prev ))
+      if (( g > threshold )); then
+        (( count++ ))
+        if (( g > max_gap )); then
+          max_gap=$g
+          max_info="$(date -d "@$prev" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "?") → $(date -d "@$ep" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "?") (${g}s)"
+        fi
+        printf '  %s → %s (%ss)\n' "$(date -d "@$prev" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "?")" "$(date -d "@$ep" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "?")" "$g" >> "$gaps"
+      fi
+    fi
+    prev=$ep
+  done < "$work/sorted.tsv"
+  log_value "Timeline gaps found (>${threshold}s)" "$count"
+  (( count == 0 )) && { check_result_none "Timeline gaps"; return; }
+  log_dim "  Largest gap: $max_info"
+  log_dim "  Up to 10 sample gaps:"
+  head -10 "$gaps" | while read -r line; do [[ -n "$line" ]] && log_dim "$line"; done
+  finding_detailed "INTERESTING" "$CATEGORY_ANTI_FORENSICS" "Timeline gaps detected — possible log tampering, truncation, or rotation" "$f" "$count gaps larger than ${threshold}s found in the log timeline. Gaps may indicate log clearing, truncation, rotation without archiving, clock adjustments, or system downtime. In forensic contexts, gaps coinciding with suspected activity are strong anti-forensics indicators." "MEDIUM" --evidence "Total gaps: $count" --evidence "Largest: $max_info" --evidence "$(head -10 "$gaps")" --recommend "Investigate if gaps coincide with suspicious activity periods" --recommend "Check for rotated/archived logs covering gap periods" --recommend "Verify system clock integrity at gap times" --recommend "Cross-reference gaps with other log sources"
 }

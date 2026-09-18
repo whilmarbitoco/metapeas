@@ -1,1 +1,9 @@
 ANOMALY_IMPROVEMNT.md
+# DFIR self-scan artifacts (not project content)
+git_report/
+# Original assessment backup
+assessment_all_playbooks.txt.orig
+# Assessment artifact text
+assessment_archive_doc_exec.txt
+# Spec document (living spec, not shipped)
+DETAIL.md
