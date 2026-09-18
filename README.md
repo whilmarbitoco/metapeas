@@ -60,7 +60,39 @@ metapeas --no-recurse <artifact>
 | `--max-size MB` | Max extracted file size (default: 100) |
 | `--max-files N` | Max recursively analyzed artifacts (default: 200) |
 | `--no-recurse` | Disable recursive analysis |
-| `--no-color` | Disable terminal colors |
+|| `--no-color` | Disable terminal colors |
+
+## Health check (--doctor)
+
+MetaPEAS ships an installation self-check mode:
+
+```bash
+metapeas --doctor              # quick read-only check (default)
+metapeas --doctor --check      # explicit read-only
+metapeas --doctor --deps       # dependency check only
+metapeas --doctor --modules    # module health only
+metapeas --doctor --full       # everything
+metapeas --doctor --yes        # skip confirmations
+metapeas --doctor --update     # check for updates
+metapeas --doctor --repair     # detect and offer to fix problems
+metapeas --doctor --install-prefix /usr/local
+```
+
+`--doctor --check` is completely read-only; it never modifies the system. Every
+repair or install action asks for confirmation first (unless `--yes` is used).
+
+Exit codes: 0 all clear · 2 missing/broken hard dependency · 3 optional warnings ·
+4 installation integrity problem · 5 update available.
+
+### What it checks
+
+- Current MetaPEAS version and whether an update is available (git tags, best-effort)
+- Required tools: installed, missing, or broken
+- Optional tools grouped by category, with the modules they enable
+- All MetaPEAS modules: playbook presence and optional-tool coverage
+- Installation integrity: executable, lib/playbooks/rules directories, permissions
+- System requirements: OS, architecture, bash, PATH, disk space, sudo
+- Network availability only when needed for update checks
 
 ## Supported playbooks
 

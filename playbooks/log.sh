@@ -6,7 +6,7 @@
 
 source "$ROOT/playbooks/_common.sh"
 
-playbook_logs() {
+playbook_log() {
   local f="$1"
   local work="${2:-$TMPROOT/logs-$RANDOM}"
   mkdir -p "$work"
@@ -53,47 +53,7 @@ _logs_classify() {
     return
   fi
 
-  # JSON array: starts with [ or each line is a JSON object
-  if printf '%s' "$first50" | grep -qE '^\s*\[' || printf '%s' "$first50" | grep -qE '^\s*\{'; then
-    if printf '%s' "$first50" | jq empty 2>/dev/null; then
-      echo "json" > "$work/log_fmt"
-      log_value "Format" "JSON"
-      log_dim "  Structured JSON log — line-by-line object or array"
-      return
-    fi
-  fi
-
-  # CSV: header line with comma-separated values
-  if printf '%s' "$first50" | grep -qE '^\s*[^,]+,[^,]+'; then
-    echo "csv" > "$work/log_fmt"
-    log_value "Format" "CSV"
-    log_dim "  Comma-separated value log"
-    return
-  fi
-
-  # Apache/Nginx combined format: remote_addr - - [timestamp] "method uri proto" status size ...
-  if printf '%s' "$first50" | grep -qE '^\s*[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\s+-\s+-\s+\['; then
-    echo "apache" > "$work/log_fmt"
-    log_value "Format" "Apache/Nginx combined"
-    log_dim "  Web server access log (combined format)"
-    return
-  fi
-
-  # Syslog: MMM DD HH:MM:SS hostname process[pid]: message
-  if printf '%s' "$first50" | grep -qE '^\s*[A-Z][a-z]{2}\s+[0-9]{1,2}\s+[0-9]{2}:[0-9]{2}:[0-9]{2}\s'; then
-    echo "syslog" > "$work/log_fmt"
-    log_value "Format" "Syslog"
-    log_dim "  Standard syslog format"
-    return
-  fi
-
-  # Windows Event XML export: <Event xmlns= or <EventID=
-  if printf '%s' "$first50" | grep -qE '<Event[^>]*xmlns=|<EventID='; then
-    echo "windows_xml" > "$work/log_fmt"
-    log_value "Format" "Windows Event XML export"
-    log_dim "  Windows Event Log XML format"
-    return
-  fi
+  # ─── Structured JSON variants (specific — must be checked before generic JSON) ──
 
   # Elasticsearch JSON: "@timestamp" + "_index" fields
   if printf '%s' "$first50" | grep -qE '"@timestamp"|"_index"'; then
@@ -127,6 +87,49 @@ _logs_classify() {
     return
   fi
 
+  # JSON array: starts with [ or each line is a JSON object
+  if printf '%s' "$first50" | grep -qE '^\s*\[' || printf '%s' "$first50" | grep -qE '^\s*\{'; then
+    if printf '%s' "$first50" | jq empty 2>/dev/null; then
+      echo "json" > "$work/log_fmt"
+      log_value "Format" "JSON"
+      log_dim "  Structured JSON log — line-by-line object or array"
+      return
+    fi
+  fi
+
+  # Apache/Nginx combined format: remote_addr - - [timestamp] "method uri proto" status size ...
+  if printf '%s' "$first50" | grep -qE '^\s*[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\s+-\s+-\s+\['; then
+    echo "apache" > "$work/log_fmt"
+    log_value "Format" "Apache/Nginx combined"
+    log_dim "  Web server access log (combined format)"
+    return
+  fi
+
+  # Syslog: MMM DD HH:MM:SS hostname process[pid]: message
+  if printf '%s' "$first50" | grep -qE '^\s*[A-Z][a-z]{2}\s+[0-9]{1,2}\s+[0-9]{2}:[0-9]{2}:[0-9]{2}\s'; then
+    echo "syslog" > "$work/log_fmt"
+    log_value "Format" "Syslog"
+    log_dim "  Standard syslog format"
+    return
+  fi
+
+  # Windows Event XML export: <Event xmlns= or <EventID=
+  if printf '%s' "$first50" | grep -qE '<Event[^>]*xmlns=|<EventID='; then
+    echo "windows_xml" > "$work/log_fmt"
+    log_value "Format" "Windows Event XML export"
+    log_dim "  Windows Event Log XML format"
+    return
+  fi
+
+  # CSV: header line with comma-separated values (check after structured formats —
+  # a JSON object line like {"key", "value"} can match the CSV pattern)
+  if printf '%s' "$first50" | grep -qE '^\s*[^,]+,[^,]+'; then
+    echo "csv" > "$work/log_fmt"
+    log_value "Format" "CSV"
+    log_dim "  Comma-separated value log"
+    return
+  fi
+
   # Raw text fallback
   echo "text" > "$work/log_fmt"
   log_value "Format" "Plain text (unstructured)"
@@ -151,7 +154,7 @@ _logs_quick() {
   log_value "Latest timestamp" "$ts_end"
 
   case "$fmt" in
-    json|apache|syslog|windows_xml)
+    *json*|apache|syslog|windows_xml)
       _logs_quick_format "$f" "$work" "$fmt" ;;
     csv)
       _logs_quick_csv "$f" "$work" "$fmt" ;;
@@ -169,46 +172,47 @@ _logs_quick_format() {
   case "$fmt" in
     json)
       local obj_count
-      obj_count=$(grep -cE '^\s*\{' "$f" 2>/dev/null || echo 0)
+      obj_count=$(printf '0\n%s' "$(grep -cE '^\s*\{' "$f" 2>/dev/null)" | tail -1 | tr -d '[:space:]')
+      [[ -z "$obj_count" || ! "$obj_count" =~ ^[0-9]+$ ]] && obj_count=0
       log_value "JSON objects" "$obj_count"
       ;;
     apache)
       local status_2xx status_4xx status_5xx
-      status_2xx=$(grep -cE '" 2[0-9]{2} ' "$f" 2>/dev/null || true)
-      status_4xx=$(grep -cE '" 4[0-9]{2} ' "$f" 2>/dev/null || true)
-      status_5xx=$(grep -cE '" 5[0-9]{2} ' "$f" 2>/dev/null || true)
+      status_2xx=$(grep -cE '" 2[0-9]{2} ' "$f" 2>/dev/null || true); [[ -z "$status_2xx" || ! "$status_2xx" =~ ^[0-9]+$ ]] && status_2xx=0
+      status_4xx=$(grep -cE '" 4[0-9]{2} ' "$f" 2>/dev/null || true); [[ -z "$status_4xx" || ! "$status_4xx" =~ ^[0-9]+$ ]] && status_4xx=0
+      status_5xx=$(grep -cE '" 5[0-9]{2} ' "$f" 2>/dev/null || true); [[ -z "$status_5xx" || ! "$status_5xx" =~ ^[0-9]+$ ]] && status_5xx=0
       log_value "2xx responses" "$status_2xx"
       log_value "4xx responses" "$status_4xx"
       log_value "5xx responses" "$status_5xx"
       ;;
     syslog)
       local kernel_msgs auth_msgs
-      kernel_msgs=$(grep -ciE 'kernel|udev|systemd\[' "$f" 2>/dev/null || echo 0)
-      auth_msgs=$(grep -ciE 'sshd|sudo|su|authentication' "$f" 2>/dev/null || echo 0)
+      kernel_msgs=$(grep -ciE 'kernel|udev|systemd\[' "$f" 2>/dev/null || true); [[ -z "$kernel_msgs" || ! "$kernel_msgs" =~ ^[0-9]+$ ]] && kernel_msgs=0
+      auth_msgs=$(grep -ciE 'sshd|sudo|su|authentication' "$f" 2>/dev/null || true); [[ -z "$auth_msgs" || ! "$auth_msgs" =~ ^[0-9]+$ ]] && auth_msgs=0
       log_value "Kernel/system messages" "$kernel_msgs"
       log_value "Auth-related messages" "$auth_msgs"
       ;;
     windows_xml)
       local event_count
-      event_count=$(grep -cE '<Event' "$f" 2>/dev/null || echo 0)
+      event_count=$(grep -cE '<Event' "$f" 2>/dev/null || true); [[ -z "$event_count" || ! "$event_count" =~ ^[0-9]+$ ]] && event_count=0
       log_value "Event records" "$event_count"
       ;;
     es_json)
-      local ec; ec=$(grep -cE '"@timestamp"' "$f" 2>/dev/null || echo 0)
+      local ec; ec=$(grep -cE '"@timestamp"' "$f" 2>/dev/null || true); [[ -z "$ec" || ! "$ec" =~ ^[0-9]+$ ]] && ec=0
       log_value "ES documents" "$ec"
       local ei; ei=$(grep -oE '"_index" *: *"[^"]+"' "$f" 2>/dev/null | sort -u | head -5 | sed 's/.*: *"//;s/"$//' | tr '\n' ', ' | sed 's/, *$//')
       [[ -n "$ei" ]] && log_value "Indices (sample)" "$ei"
       ;;
     splunk_json)
-      local sc; sc=$(grep -cE '"_raw"' "$f" 2>/dev/null || echo 0)
+      local sc; sc=$(grep -cE '"_raw"' "$f" 2>/dev/null || true); [[ -z "$sc" || ! "$sc" =~ ^[0-9]+$ ]] && sc=0
       log_value "Splunk events" "$sc"
       ;;
     cloudwatch_json)
-      local cc; cc=$(grep -cE '"message"' "$f" 2>/dev/null || echo 0)
+      local cc; cc=$(grep -cE '"message"' "$f" 2>/dev/null || true); [[ -z "$cc" || ! "$cc" =~ ^[0-9]+$ ]] && cc=0
       log_value "CloudWatch events" "$cc"
       ;;
     journald_json)
-      local jc; jc=$(grep -cE '"MESSAGE"' "$f" 2>/dev/null || echo 0)
+      local jc; jc=$(grep -cE '"MESSAGE"' "$f" 2>/dev/null || true); [[ -z "$jc" || ! "$jc" =~ ^[0-9]+$ ]] && jc=0
       log_value "Journald entries" "$jc"
       ;;
   esac
@@ -245,13 +249,14 @@ _logs_quick_universal() {
 
   # Failed auth count (SSH, sudo, su, Windows logon failures)
   local failed_auth=0
-  failed_auth=$(grep -ciE '(Failed password|authentication failure|Authentication failure|Failed logon|Logon failure|failed login|could not resolve|Invalid user| Access denied)' "$f" 2>/dev/null || echo 0)
-  log_value "Failed auth indicators" "$failed_auth"
+  failed_auth=$(grep -ciE '(Failed password|authentication failure|Authentication failure|Failed logon|Logon failure|failed login|could not resolve|Invalid user| Access denied)' "$f" 2>/dev/null || true)
+  [[ -z "$failed_auth" || ! "$failed_auth" =~ ^[0-9]+$ ]] && failed_auth=0
 
   if (( failed_auth > 0 )); then
     if declare -F RULE_BRUTE_FORCE_SSH >/dev/null 2>&1; then
       local unique_sources=0
-      unique_sources=$(grep -oE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' "$f" 2>/dev/null | sort -u | wc -l || echo 0)
+      unique_sources=$(grep -oE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' "$f" 2>/dev/null | sort -u | wc -l || true)
+      [[ -z "$unique_sources" || ! "$unique_sources" =~ ^[0-9]+$ ]] && unique_sources=0
       if RULE_BRUTE_FORCE_SSH "$failed_auth" "$unique_sources"; then
         finding_detailed \
           "POTENTIAL" \
@@ -274,12 +279,14 @@ _logs_quick_universal() {
 
   # Sudo usage count
   local sudo_count=0
-  sudo_count=$(grep -ciE '\bsudo\b' "$f" 2>/dev/null || echo 0)
+  sudo_count=$(grep -ciE '\bsudo\b' "$f" 2>/dev/null || true)
+  [[ -z "$sudo_count" || ! "$sudo_count" =~ ^[0-9]+$ ]] && sudo_count=0
   log_value "Sudo usage indicators" "$sudo_count"
 
   # Suspicious command patterns
   local suspicious_cmd=0
-  suspicious_cmd=$(grep -ciE '(curl.*\||wget.*\||python.*-c|perl.*-e|ruby.*-e|bash.*-c|sh.*-c|nc\s+|ncat\s+|nmap\s+|certutil|bitsadmin|wmic|powershell.*-enc|mshta|cscript|wscript)' "$f" 2>/dev/null || echo 0)
+  suspicious_cmd=$(grep -ciE '(curl.*\||wget.*\||python.*-c|perl.*-e|ruby.*-e|bash.*-c|sh.*-c|nc\s+|ncat\s+|nmap\s+|certutil|bitsadmin|wmic|powershell.*-enc|mshta|cscript|wscript)' "$f" 2>/dev/null || true)
+  [[ -z "$suspicious_cmd" || ! "$suspicious_cmd" =~ ^[0-9]+$ ]] && suspicious_cmd=0
   log_value "Suspicious command indicators" "$suspicious_cmd"
 
   if (( suspicious_cmd > 0 )); then
@@ -413,7 +420,8 @@ _logs_deep_auth_failures() {
   # Apply brute-force rule
   if declare -F RULE_BRUTE_FORCE_SSH >/dev/null 2>&1; then
     local unique_sources
-    unique_sources=$(printf '%s\\n' "$fail_ips" | grep -c . 2>/dev/null || echo 0)
+    unique_sources=$(printf '%s\\n' "$fail_ips" | grep -c . 2>/dev/null || true)
+    [[ -z "$unique_sources" || ! "$unique_sources" =~ ^[0-9]+$ ]] && unique_sources=0
     if RULE_BRUTE_FORCE_SSH "$failure_count" "$unique_sources"; then
       finding_detailed \
         "POTENTIAL" \
@@ -478,7 +486,7 @@ _logs_deep_sudo() {
       if (( hit )); then
         finding_detailed \
           "POTENTIAL" \
-          "$CATEGORY_PRIVILEGE_ESCALATION" \
+          "$CATEGORY_PRIVILEGE_ESCAL" \
           "Sudo to root detected" \
           "$f" \
           "Log entries show non-root users executing commands with sudo privileges targeting root. Review whether this is authorized administrative activity or unauthorized privilege escalation." \
@@ -748,15 +756,20 @@ _logs_deep_cmdline() {
     [[ -n "$line" ]] && log_dim "    $(printf '%s' "$line" | cut -c1-150)"
   done
 
-  # Apply juicy group on command lines
-  if declare -F juicy_scan >/dev/null 2>&1; then
-    # Create a temp file with command lines for juicy to scan
-    local cmd_tmp="$work/cmdlines.txt"
-    printf '%s\\n' "$cmd_lines" > "$cmd_tmp"
-    juicy_scan "$cmd_tmp" "logs"
-    rm -f "$cmd_tmp"
-  fi
+  # ─── Write module context for rule engine ──────────────────────────────
+  _logs_write_context "$f" "$work" "$fmt"
+
+  # ─── Timeline gap / tampering detection ────────────────────────────────
+  _logs_check_timeline "$f" "$work" "$fmt"
+
+  # ─── Windows Event XML structured parsing ──────────────────────────────
+  _logs_parse_windows_xml "$f" "$work" "$fmt"
+
+  # ─── Juicy scan (universal scan already fires via _playbook_dispatch;
+  #     this is the module-specific command-line deep scan) ───────────────
+  _logs_juicy "$f" "$work" "$fmt"
 }
+
 # ─── Timeline gap / tampering detection ──────────────────────────────────────
 _logs_check_timeline() {
   local f="$1" work="$2" fmt="${3:-unknown}"
@@ -788,7 +801,8 @@ _logs_check_timeline() {
       grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}' "$f" 2>/dev/null |
         while read -r ts; do date -d "$ts" +%s 2>/dev/null; done >> "$epochs" ;;
   esac
-  local ec; ec=$(grep -cE '^[0-9]+$' "$epochs" 2>/dev/null || echo 0)
+  local ec; ec=$(grep -cE '^[0-9]+$' "$epochs" 2>/dev/null || true)
+ [[ -z "$ec" || ! "$ec" =~ ^[0-9]+$ ]] && ec=0
   log_value "Timestamps extracted" "$ec"
   (( ec < 2 )) && { check_result_none "Timeline gaps"; return; }
   sort -n "$epochs" > "$work/sorted.tsv"
@@ -815,4 +829,167 @@ _logs_check_timeline() {
   log_dim "  Up to 10 sample gaps:"
   head -10 "$gaps" | while read -r line; do [[ -n "$line" ]] && log_dim "$line"; done
   finding_detailed "INTERESTING" "$CATEGORY_ANTI_FORENSICS" "Timeline gaps detected — possible log tampering, truncation, or rotation" "$f" "$count gaps larger than ${threshold}s found in the log timeline. Gaps may indicate log clearing, truncation, rotation without archiving, clock adjustments, or system downtime. In forensic contexts, gaps coinciding with suspected activity are strong anti-forensics indicators." "MEDIUM" --evidence "Total gaps: $count" --evidence "Largest: $max_info" --evidence "$(head -10 "$gaps")" --recommend "Investigate if gaps coincide with suspicious activity periods" --recommend "Check for rotated/archived logs covering gap periods" --recommend "Verify system clock integrity at gap times" --recommend "Cross-reference gaps with other log sources"
+}
+
+# ─── Write module context file for rule engine ───────────────────────────────
+# Format: KEY<TAB>VALUE — the rule engine reads this and applies module-scoped rules.
+_logs_write_context() {
+  local f="$1" work="${2:-$TMPROOT/logs-$RANDOM}" fmt="${3:-unknown}"
+  local ctx="$TMPROOT/correlation/context_log.tsv"
+  local total_lines auth_fail sudo_count curl_count cmd_count sensitive_count ip_count
+  total_lines=$(wc -l < "$f" 2>/dev/null || echo 0)
+  : > "$ctx"
+  printf 'file\t%s\n' "$f" >> "$ctx"
+  printf 'format\t%s\n' "$fmt" >> "$ctx"
+  printf 'total_lines\t%s\n' "$total_lines" >> "$ctx"
+  auth_fail=$(grep -ciE '(failed password|authentication failure|login failure|invalid password|access denied)' "$f" 2>/dev/null || true)
+  [[ -z "$auth_fail" || ! "$auth_fail" =~ ^[0-9]+$ ]] && auth_fail=0
+  printf 'auth_failures\t%s\n' "$auth_fail" >> "$ctx"
+  sudo_count=$(grep -ciE '(sudo.*:.*session opened|sudo.*USER=root|sudo.*COMMAND=)' "$f" 2>/dev/null || true)
+  [[ -z "$sudo_count" || ! "$sudo_count" =~ ^[0-9]+$ ]] && sudo_count=0
+  printf 'sudo_events\t%s\n' "$sudo_count" >> "$ctx"
+  curl_count=$(grep -ciE '(curl|wget).*\.(exe|bin|sh|py|pl|rb|php|jsp|asp|war)|(curl|wget).*[>|].*(bash|sh|sudo|python|perl|ruby|nc)' "$f" 2>/dev/null || true)
+  [[ -z "$curl_count" || ! "$curl_count" =~ ^[0-9]+$ ]] && curl_count=0
+  printf 'suspicious_curl_wget\t%s\n' "$curl_count" >> "$ctx"
+  sensitive_count=$(grep -ciE '(/etc/shadow|/etc/passwd|/etc/sudoers|/proc/self/environ|/proc/self/cmdline|SAM|SECURITY|SYSTEM|NTDS\.dit|\.env|\.aws/credentials|wp-config\.php|web\.config|id_rsa|id_ed25519|pg_hba\.conf)' "$f" 2>/dev/null || true)
+  [[ -z "$sensitive_count" || ! "$sensitive_count" =~ ^[0-9]+$ ]] && sensitive_count=0
+  printf 'sensitive_file_accesses\t%s\n' "$sensitive_count" >> "$ctx"
+  ip_count=$(grep -oE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' "$f" 2>/dev/null | sort -u | wc -l || true)
+  [[ -z "$ip_count" || ! "$ip_count" =~ ^[0-9]+$ ]] && ip_count=0
+  printf 'unique_ips\t%s\n' "$ip_count" >> "$ctx"
+}
+
+# ─── Module-specific juicy scan (deep mode) ──────────────────────────────────
+# Runs the juicy engine against the artifact filtered to the logs module's extra
+# groups: log_cmdline, log_ip_cluster, log_sensitive_path. Avoids re-scanning the
+# whole artifact when juicy_scan already ran via _playbook_dispatch (universal).
+_logs_juicy() {
+  local f="$1" work="${2:-$TMPROOT/logs-$RANDOM}" fmt="${3:-unknown}"
+  if ! declare -F juicy_scan >/dev/null 2>&1; then
+    return
+  fi
+  # Selectively invoke juicy on the log file with the logs module extras.
+  # juicy_scan internally picks groups from JUICY_MODULE_EXTRA[$type]; for "log"
+  # it resolves to log_cmdline + log_ip_cluster + log_sensitive_path.
+  juicy_scan "$f" "log"
+}
+
+# ─── Windows Event XML structured parsing ─────────────────────────────────────
+# Parses exported Windows Event Log XML and surfaces Event IDs, command lines,
+# user names, source IPs, and log-clearing indicators for triage.
+_logs_parse_windows_xml() {
+  local f="$1" work="$2" fmt="${3:-unknown}"
+  [[ "$fmt" != "windows_xml" ]] && return
+  report_check_header "Windows Event XML structured parsing"
+
+  local event_count=0
+  local ids_4625=0 ids_4688=0 ids_4720=0 ids_other=0
+  local cmd_lines="" user_names="" source_ips=""
+
+  # Count total events
+  event_count=$(grep -cE '<Event[ >]' "$f" 2>/dev/null || true)
+  [[ -z "$event_count" || ! "$event_count" =~ ^[0-9]+$ ]] && event_count=0
+  log_value "Total Event records" "$event_count"
+  (( event_count == 0 )) && { check_result_none "Windows Event XML parsing"; return; }
+
+  # Extract and classify Event IDs
+  local event_ids
+  event_ids=$(grep -oE '<EventID>[0-9]+</EventID>' "$f" 2>/dev/null | grep -oE '[0-9]+' || true)
+  if [[ -n "$event_ids" ]]; then
+    ids_4625=$(printf '%s\\n' "$event_ids" | grep -c '^4625$' 2>/dev/null || echo 0)
+    ids_4688=$(printf '%s\\n' "$event_ids" | grep -c '^4688$' 2>/dev/null || echo 0)
+    ids_4720=$(printf '%s\\n' "$event_ids" | grep -c '^4720$' 2>/dev/null || echo 0)
+    ids_other=$(printf '%s\\n' "$event_ids" | grep -cvE '^(4625|4688|4720)$' 2>/dev/null || echo 0)
+    [[ -z "$ids_4625" || ! "$ids_4625" =~ ^[0-9]+$ ]] && ids_4625=0
+    [[ -z "$ids_4688" || ! "$ids_4688" =~ ^[0-9]+$ ]] && ids_4688=0
+    [[ -z "$ids_4720" || ! "$ids_4720" =~ ^[0-9]+$ ]] && ids_4720=0
+    [[ -z "$ids_other" || ! "$ids_other" =~ ^[0-9]+$ ]] && ids_other=0
+  fi
+
+  log_value "Event ID 4625 (logon failure)" "$ids_4625"
+  log_value "Event ID 4688 (process creation)" "$ids_4688"
+  log_value "Event ID 4720 (account created)" "$ids_4720"
+  log_value "Other Event IDs" "$ids_other"
+
+  # Extract command lines from 4688 events
+  cmd_lines=$(grep -oE '<Data Name=.CommandLine.>[^<]+' "$f" 2>/dev/null | sed 's/<Data Name=.CommandLine.>//' || true)
+  if [[ -n "$cmd_lines" ]]; then
+    local cmd_count
+    cmd_count=$(printf '%s\\n' "$cmd_lines" | wc -l)
+    log_value "Process command lines extracted" "$cmd_count"
+    log_dim "  Sample command lines (first 10):"
+    printf '%s\\n' "$cmd_lines" | head -10 | while IFS= read -r line; do
+      [[ -n "$line" ]] && log_dim "    $(printf '%s' "$line" | cut -c1-150)"
+    done
+
+    local suspicious_cmd=0
+    suspicious_cmd=$(printf '%s\\n' "$cmd_lines" | grep -ciE '(powershell|pwsh|cmd|wmic|certutil|bitsadmin|mshta|cscript|wscript|reg|net|whoami|ipconfig|nslookup|ping|tracert|arp|netstat|tasklist|systeminfo)' 2>/dev/null || true)
+    [[ -z "$suspicious_cmd" || ! "$suspicious_cmd" =~ ^[0-9]+$ ]] && suspicious_cmd=0
+    if (( suspicious_cmd > 0 )); then
+      log_dim "  Suspicious command indicators: $suspicious_cmd"
+      finding_detailed \
+        "HIGH" \
+        "$CATEGORY_EXECUTION" \
+        "Suspicious process creation commands in Windows Event Log" \
+        "$f" \
+        "$suspicious_cmd process creation events contain command lines associated with reconnaissance, living-off-the-land binaries, or encoded command execution." \
+        "HIGH" \
+        --evidence "Suspicious command lines: $suspicious_cmd" \
+        --evidence "$(printf '%s\\n' "$cmd_lines" | grep -iE '(powershell|pwsh|cmd|wmic|certutil|bitsadmin|mshta|cscript|wscript|reg|net|whoami|ipconfig|nslookup|ping|tracert|arp|netstat|tasklist|systeminfo)' | head -5)" \
+        --recommend "Extract full command lines for all 4688 events" \
+        --recommend "Cross-reference with process creation timestamps and parent processes" \
+        --recommend "Check for corresponding network connections or file modifications" \
+        --recommend "Correlate with 4624/4625 logon events from the same source"
+    fi
+  else
+    check_result_none "Process command lines"
+  fi
+
+  # Extract user names
+  user_names=$(grep -oE '<Data Name=.TargetUserName.>[^<]+|<Data Name=.SubjectUserName.>[^<]+|<Data Name=.NewTargetUserName.>[^<]+' "$f" 2>/dev/null | sed 's/<Data Name=.TargetUserName.>//;s/<Data Name=.SubjectUserName.>//;s/<Data Name=.NewTargetUserName.>//' | sort -u || true)
+  if [[ -n "$user_names" ]]; then
+    local user_count
+    user_count=$(printf '%s\\n' "$user_names" | wc -l)
+    log_value "Unique user names extracted" "$user_count"
+    log_dim "  User names (sample):"
+    printf '%s\\n' "$user_names" | head -10 | while IFS= read -r user; do
+      [[ -n "$user" ]] && log_dim "    $user"
+    done
+  else
+    check_result_none "User names"
+  fi
+
+  # Extract source IPs
+  source_ips=$(grep -oE '<Data Name=.IpAddress.>[^<]+' "$f" 2>/dev/null | grep -oE '\\b([0-9]{1,3}\\.){3}[0-9]{1,3}\\b' | sort -u || true)
+  if [[ -n "$source_ips" ]]; then
+    local ip_count
+    ip_count=$(printf '%s\\n' "$source_ips" | wc -l)
+    log_value "Unique source IPs" "$ip_count"
+    log_dim "  Source IPs (sample):"
+    printf '%s\\n' "$source_ips" | head -10 | while IFS= read -r ip; do
+      [[ -n "$ip" ]] && log_dim "    $ip"
+    done
+  else
+    check_result_none "Source IPs"
+  fi
+
+  # Anti-forensics: Event 1102 log clearing
+  local log_cleared=0
+  log_cleared=$(grep -cE '<EventID>1102</EventID>' "$f" 2>/dev/null || echo 0)
+  [[ -z "$log_cleared" || ! "$log_cleared" =~ ^[0-9]+$ ]] && log_cleared=0
+  if (( log_cleared > 0 )); then
+    finding_detailed \
+      "HIGH" \
+      "$CATEGORY_ANTI_FORENSICS" \
+      "Windows Event Log cleared detected" \
+      "$f" \
+      "$log_cleared Event 1102 (Log Clear) records found — the Security event log was cleared, a strong anti-forensics indicator." \
+      "HIGH" \
+      --evidence "Log clearing events: $log_cleared" \
+      --evidence "Event ID 1102 detected" \
+      --recommend "Determine who cleared the log and when" \
+      --recommend "Check for event log clearance policies or scheduled tasks" \
+      --recommend "Correlate with other anti-forensics activity" \
+      --recommend "Preserve any remaining log artifacts immediately"
+  fi
 }

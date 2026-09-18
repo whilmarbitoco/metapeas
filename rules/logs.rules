@@ -6,7 +6,7 @@ RULE_BRUTE_FORCE_SSH() {
   local failure_count="$1"
   local unique_sources="$2"
   # Flag if >10 failures from a single source or >25 total across any sources
-  [[ "$failure_count" -gt 25 ]] || [[ "$unique_sources" -eq 1 && "$failure_count" -gt 10 ]]
+  [[ "$failure_count" -gt 25 ]] || [[ "$unique_sources" -eq 1 && "$failure_count" -gt 5 ]]
 }
 RULE_BRUTE_FORCE_SSH_SEVERITY="POTENTIAL"
 RULE_BRUTE_FORCE_SSH_CATEGORY="INITIAL_ACCESS"

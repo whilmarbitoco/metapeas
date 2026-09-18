@@ -41,6 +41,8 @@ Options:
   --no-color          Disable terminal colors
   --mactime           Show complete MAC timeline (uncapped) for disk images
   --version           Print version
+  --doctor [mode]     Installation health check: --check, --deps, --modules,
+                      --repair, --full, --json, --yes, --install-prefix DIR
   -h, --help          Show this help
 
 Examples:
@@ -67,6 +69,8 @@ JUICY_SCAN=1
 JUICE_MAX_MB=512
 MACMODE=0
 GIT=0
+DOCTOR=0
+DOCTOR_ARGS=()
 TARGETS=()
 
 while (($#)); do
@@ -87,16 +91,48 @@ while (($#)); do
     --mactime)     MACMODE=1; shift ;;
     --version)     echo "$VERSION"; exit 0 ;;
     -h|--help)     usage; exit 0 ;;
+    --doctor)
+      DOCTOR=1; shift
+      # Collect doctor sub-arguments (everything that looks like a doctor flag)
+      while (($#)); do
+        case "$1" in
+          --check|--update|--deps|--modules|--repair|--full|--json|--yes|--install-prefix)
+            DOCTOR_ARGS+=("$1")
+            if [[ "$1" == "--install-prefix" ]]; then
+              shift
+              [[ $# -gt 0 ]] || die "--install-prefix requires a path"
+              DOCTOR_ARGS+=("$1")
+            fi
+            shift
+            ;;
+          -*) die "Unknown option: $1" ;;
+          *) break ;;  # non-flag → target, stop collecting doctor args
+        esac
+      done
+      ;;
     -*)            die "Unknown option: $1" ;;
     *)             TARGETS+=("$1"); shift ;;
   esac
 done
 
-((${#TARGETS[@]})) || { usage; exit 1; }
+(( ${#TARGETS[@]} > 0 )) || (( DOCTOR )) || { usage; exit 1; }
 [[ "$MAX_DEPTH" =~ ^[0-9]+$ ]] || die "max-depth must be numeric"
 [[ "$MAX_SIZE_MB" =~ ^[0-9]+$ ]] || die "max-size must be numeric"
 [[ "$JUICE_MAX_MB" =~ ^[0-9]+$ ]] || die "juice-max-mb must be numeric"
 [[ "$MAX_FILES" =~ ^[0-9]+$ ]] || die "max-files must be numeric"
+
+# ─── Doctor mode (intercepts before analysis) ───────────────────────────────
+if (( DOCTOR )); then
+  # Source the doctor playbook (shares ROOT, lib/common.sh, tool tables)
+  if [[ -f "$ROOT/playbooks/doctor.sh" ]]; then
+    # shellcheck source=playbooks/doctor.sh
+    source "$ROOT/playbooks/doctor.sh"
+    doctor_main "${DOCTOR_ARGS[@]}"
+  else
+    die "doctor: playbook not found ($ROOT/playbooks/doctor.sh) — installation may be incomplete"
+  fi
+  exit 0
+fi
 
 # ─── Initialize Runtime ─────────────────────────────────────────────────────
 init_runtime "$OUT" "$JSON"
