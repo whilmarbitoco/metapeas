@@ -19,6 +19,79 @@ _archive_check_integrity() {
     *.gz)               format="gzip" ;;
   esac
 
+  # ─── Zip bomb pre-scan (before running expensive integrity test) ──────────
+  if [[ "$format" == "zip" ]] && cmd_exists unzip; then
+    local uncompressed compressed ratio
+    uncompressed=$(unzip -l "$f" 2>/dev/null | tail -1 | awk '{print $1}')
+    compressed=$(stat -c%s "$f" 2>/dev/null || echo 0)
+    if [[ "$uncompressed" =~ ^[0-9]+$ ]] && [[ "$compressed" =~ ^[0-9]+$ ]] && (( compressed > 0 )); then
+      ratio=$(( uncompressed / compressed ))
+      if (( ratio > 1000 )) || (( uncompressed > 10737418240 )); then
+        # >1000:1 ratio or >10GB uncompressed — likely zip bomb, skip integrity test
+        finding_detailed \
+          "HIGH" \
+          "$CATEGORY_IMPACT" \
+          "Zip bomb suspected — skipping integrity test" \
+          "$f" \
+          "Archive has extreme compression ratio (${ratio}:1) or very large uncompressed size ($(( uncompressed / 1073741824 ))GB). Running unzip -t would require decompressing a potentially enormous amount of data. Integrity test skipped to prevent resource exhaustion." \
+          "HIGH" \
+          --evidence "Compression ratio: ${ratio}:1" \
+          --evidence "Uncompressed size: $uncompressed bytes" \
+          --evidence "Compressed size: $compressed bytes" \
+          --recommend "Do NOT extract or test without isolation and resource limits" \
+          --recommend "Use a sandboxed environment for analysis" \
+          --recommend "Manually inspect archive structure"
+        return 0
+      fi
+    fi
+  fi
+
+  # ─── Encryption detection (before running integrity test on encrypted archives) ──
+  local encrypted=0
+  case "$format" in
+    zip)
+      if cmd_exists unzip; then
+        local enc_check
+        enc_check=$(unzip -l "$f" 2>/dev/null | grep -c '^\s*[0-9].*\*\*$' || true)
+        if [[ "$enc_check" -gt 0 ]]; then
+          encrypted=1
+        fi
+      fi ;;
+    7z)
+      if cmd_exists 7z; then
+        local enc_check
+        enc_check=$(7z l "$f" 2>/dev/null | grep -ci 'Encrypted' || true)
+        if [[ "$enc_check" -gt 0 ]]; then
+          encrypted=1
+        fi
+      fi ;;
+    rar)
+      if cmd_exists unrar; then
+        local enc_check
+        enc_check=$(unrar l "$f" 2>/dev/null | grep -ciE 'encrypted|password' || true)
+        if [[ "$enc_check" -gt 0 ]]; then
+          encrypted=1
+        fi
+      fi ;;
+  esac
+
+  if (( encrypted )); then
+    log_value "Encryption" "detected — integrity test skipped"
+    check_result_none "Integrity test"
+    finding_detailed \
+      "INTERESTING" \
+      "$CATEGORY_HIDDEN_DATA" \
+      "Encrypted archive detected — integrity test skipped" \
+      "$f" \
+      "Archive is encrypted. Running integrity test tools (unzip -t, 7z t, unrar t) on encrypted archives may prompt for passwords on stdin, blocking the process indefinitely. Integrity test skipped; encryption is reported here instead." \
+      "MEDIUM" \
+      --evidence "Archive is encrypted — cannot test integrity without password" \
+      --recommend "Obtain password if legitimate access is required" \
+      --recommend "Test integrity on a decrypted copy if available" \
+      --recommend "Verify encryption is expected for this archive"
+    return 0
+  fi
+
   case "$format" in
     zip)
       if cmd_exists unzip; then

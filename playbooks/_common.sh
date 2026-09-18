@@ -38,16 +38,35 @@ playbook_require() {
 }
 
 # ─── Structured Tool Runner ────────────────────────────────────────────────
-# Runs a command, captures output, exit code, and duration
+# Runs a command, captures output to a temp file (avoids memory exhaustion on
+# large outputs), reads it back, and returns both the output and exit code.
+# Output larger than PLAYBOOK_RUN_MAX_BYTES (default 100 MB) is truncated on read.
 playbook_run() {
   local label="$1"
   shift
-  local start_time end_time duration exit_code output=""
+  local start_time end_time duration exit_code
+  local tmpfile="${TMPROOT}/playbook_run_$$_${RANDOM}.tmp"
+  local max_bytes="${PLAYBOOK_RUN_MAX_BYTES:-104857600}"  # 100 MB default
 
   start_time=$(date +%s%N 2>/dev/null || true)
-  output=$("$@" 2>&1)
+  # Run command, write output to temp file (both stdout and stderr)
+  "$@" > "$tmpfile" 2>&1
   exit_code=$?
   end_time=$(date +%s%N 2>/dev/null || true)
+
+  local output=""
+  if [[ -f "$tmpfile" ]]; then
+    local fsize
+    fsize=$(stat -c%s "$tmpfile" 2>/dev/null || stat -f%z "$tmpfile" 2>/dev/null || echo 0)
+    if [[ "$fsize" -gt "$max_bytes" ]]; then
+      # File too large — read only the first max_bytes
+      output=$(head -c "$max_bytes" "$tmpfile" 2>/dev/null)
+      log_dim "  playbook_run: output truncated to ${max_bytes} bytes (file was ${fsize} bytes)"
+    else
+      output=$(cat "$tmpfile" 2>/dev/null)
+    fi
+    rm -f "$tmpfile"
+  fi
 
   if [[ "$start_time" != "0" ]] && [[ "$end_time" != "0" ]]; then
     duration=$(( (end_time - start_time) / 1000000 ))
@@ -56,7 +75,8 @@ playbook_run() {
   fi
 
   # Log audit trail
-  local audit_file="$TMPROOT/correlation/tool_audit.tsv"
+  local audit_file="${TMPROOT}/correlation/tool_audit.tsv"
+  mkdir -p "${TMPROOT}/correlation" 2>/dev/null
   printf '%s\t%s\t%s\t%d\t%d\t%s\n' \
     "$(date -u '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo '0000-00-00 00:00:00')" \
     "$label" \
