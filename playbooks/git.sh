@@ -695,6 +695,17 @@ _git_extract_content() {
 
   log_value "Commit messages extracted" "$msg_count"
 
+  # Run juicy scan on extracted commit messages
+  if declare -F juicy_scan >/dev/null 2>&1; then
+    if [[ -d "$msg_dir" ]]; then
+      local msg_file
+      for msg_file in "$msg_dir"/*.msg; do
+        [[ -f "$msg_file" ]] || continue
+        juicy_scan "$msg_file" "git_commit_msg"
+      done
+    fi
+  fi
+
   # Extract suspicious commit messages (force push, rebase, reset, filter-branch)
   local suspicious_msgs
   suspicious_msgs=$(grep -iE '(force|rebase|reset|filter-branch|amend|squash|blob|secret|password|key|token|credential|뒷문|삭제| hiding|clean)' "$msg_dir"/*.msg 2>/dev/null || true)
