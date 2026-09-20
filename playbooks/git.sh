@@ -664,6 +664,15 @@ _git_recover_deleted() {
     # Store context
     printf 'recovered_file_count\t%s\n' "$recovered_count" >> "$work/context.tsv"
     printf 'recovered_files\t%s\n' "$(echo "$recovered_files" | tr ' ' '\n' | head -20 | tr '\n' '|' | sed 's/|$//')" >> "$work/context.tsv"
+
+    # Run juicy scan on recovered files
+    if declare -F juicy_scan >/dev/null 2>&1; then
+      local recovered_file
+      for recovered_file in "$recovery_dir"/*; do
+        [[ -f "$recovered_file" ]] || continue
+        juicy_scan "$recovered_file" "git_recovered"
+      done
+    fi
   else
     check_result_none "Deleted file recovery"
   fi
