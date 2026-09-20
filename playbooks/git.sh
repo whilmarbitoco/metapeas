@@ -673,6 +673,30 @@ _git_recover_deleted() {
         juicy_scan "$recovered_file" "git_recovered"
       done
     fi
+
+    # Detect git bundle files — flag for analyst to extract and re-analyze
+    if declare -F report_check_header >/dev/null 2>&1 && declare -F finding_detailed >/dev/null 2>&1; then
+      local bundle_re='^# v[0-9]+ git bundle'
+      for recovered_file in "$recovery_dir"/*; do
+        [[ -f "$recovered_file" ]] || continue
+        local first_line
+        first_line=$(head -1 "$recovered_file" 2>/dev/null || true)
+        if [[ "$first_line" =~ $bundle_re ]]; then
+          finding_detailed \
+            "INTERESTING" "$CATEGORY_HIDDEN_DATA" \
+            "Git bundle recovered from history — extract and re-analyze" \
+            "$recovered_file" \
+            "A git bundle file was recovered from repository history. Git bundles contain embedded git objects (commits, trees, blobs) that are not visible in the bundle file's raw content. The bundle must be extracted and analyzed separately to access its contents." \
+            "MEDIUM" \
+            --evidence "Bundle header: ${first_line:0:80}" \
+            --evidence "File size: $(size_h "$recovered_file")" \
+            --recommend "Extract the bundle: git clone $recovered_file /tmp/extracted/" \
+            --recommend "Run MetaPEAS again on the extracted repository to analyze its contents" \
+            --recommend "Check the bundle for branches: git bundle list-heads $recovered_file" \
+            --recommend "Investigate why the bundle was committed and then deleted"
+        fi
+      done
+    fi
   else
     check_result_none "Deleted file recovery"
   fi
