@@ -4,9 +4,192 @@
 # for flags, credentials, keys, tokens, hashes, and other high-value content.
 # Runs automatically for every dispatched artifact via _playbook_dispatch.
 
-# ─── Toggle & Bounds ────────────────────────────────────────────────────────
-JUICY_SCAN="${JUICY_SCAN:-1}"
-JUICE_MAX_MB="${JUICE_MAX_MB:-512}"
+# ─── Scatter Detection Pass ──────────────────────────────────────────────────
+# Reassembles consecutive lines from text artifacts and runs juicy group
+# regexes against the assembled candidates. Catches flags/credentials split
+# across line boundaries (e.g. "flag{" on line N, "abc...}" on line N+2).
+# Bounded: window size, hit cap, group whitelist, text-only (binary uses
+# the existing strings-cache path which already concatenates printable runs).
+
+JUICY_SCATTER_WINDOW="${JUICY_SCATTER_WINDOW:-5}"
+JUICY_SCATTER_CAP="${JUICY_SCATTER_CAP:-3}"
+JUICY_SCATTER_GROUPS="flags ssh_keys cloud_keys jwt_bearer secrets passwords connection_uris hashes"
+
+# Quick heuristic: 95% printable ASCII+common-whitespace in the first 8 KB → text.
+_juicy_is_text_file() {
+  local f="$1"
+  [[ -r "$f" && -s "$f" ]] || return 1
+  local printable total
+  read -r total < <(head -c 8192 "$f" 2>/dev/null | wc -c || echo 0)
+  (( total == 0 )) && return 1
+  read -r printable < <(head -c 8192 "$f" 2>/dev/null | tr -d '[:print:]\t\n\r' | wc -c || echo 0)
+  (( printable * 100 / total <= 5 ))
+}
+
+# Scatter detection: slide a window over consecutive raw-file lines, join,
+# and check against scatter-friendly juicy groups. Prevents flags/credentials
+# split across line boundaries from slipping through the single-line pass.
+_juicy_scatter_detect() {
+  local f="$1" module="$2" cache="$3"
+  [[ -r "$f" && -s "$f" ]] || return 0
+  [[ -n "${JUICY_SCATTER_GROUPS:-}" ]] || return 0
+
+  local use_raw=0
+  _juicy_is_text_file "$f" && use_raw=1
+
+  if (( use_raw )); then
+    # Raw file path: read lines directly, slide window over consecutive lines.
+    local window="${JUICY_SCATTER_WINDOW:-5}"
+    local cap="${JUICY_SCATTER_CAP:-3}"
+    local max_lines=100000
+    local total_lines=0
+    local line_i=0
+    local -a window_lines=()
+    local line joined matched groups="flags ssh_keys cloud_keys jwt_bearer secrets passwords connection_uris hashes"
+    local sev cat label re hit match_key off
+
+    # Scatter detection helper: produce a whitespace-stripped joined string
+    # and a scatter-tuned regex per group. The original group regex uses \b
+    # and restrictive char classes that assume single-line content; for scatter
+    # we strip whitespace and relax the pattern so fragmented flags/credentials
+    # spanning line boundaries are still matched.
+    _juicy_scatter_match() {
+      local joined="$1" stripped="$2" group="$3" re="$4"
+      # Remove leading \b for scatter (whitespace-stripped content has unreliable boundaries)
+      local scatter_re="${re#\\b}"
+      # flags group: relax the brace content class so non-class chars (spaces, colons,
+      # etc.) between { and } do not break the match
+      if [[ "$group" == "flags" ]]; then
+        scatter_re='(?:flag|ctf|h4g|\w*ctf|pwn|thm|htb|chtb|umh4g)\{[^}]{1,512}\}'
+      fi
+      printf '%s' "$stripped" | grep -aoiPe "$scatter_re" 2>/dev/null | head -1 || true
+    }
+
+    while IFS= read -r line; do
+      [[ -z "$line" ]] && continue
+      window_lines+=("$line")
+      (( total_lines++ ))
+      (( total_lines > max_lines )) && break
+
+      if (( ${#window_lines[@]} >= window )); then
+        joined=$(printf '%s ' "${window_lines[@]}")
+        stripped=$(printf '%s' "$joined" | tr -d '[:space:]')
+        for group in $groups; do
+          re="${JUICY_GROUP_RE[$group]:-}"
+          [[ -n "$re" ]] || continue
+          hit=$(_juicy_scatter_match "$joined" "$stripped" "$group" "$re")
+          [[ -n "$hit" ]] || continue
+          match_key="${group}\t${hit:0:120}"
+          if ! _juice_seen "$match_key" scatter; then
+            continue
+          fi
+          sev="${JUICY_GROUP_SEV[$group]:-}"
+          cat="${JUICY_GROUP_CAT[$group]:-}"
+          label="${JUICY_GROUP_LABEL[$group]:-}"
+          off=$(grep -aobF -m1 -f <(printf '%s' "$hit") "$f" 2>/dev/null | head -1 | cut -d: -f1 || echo 0)
+          finding_detailed \
+            "${sev:-MEDIUM}" "${cat:-CREDENTIAL_ACCESS}" \
+            "Juicy strings: ${label} (scattered across lines)" \
+            "$f" \
+            "Log entries ${label} indicator assembled from ${window}-line window (lines $((total_lines - window + 1))–${total_lines}). The single-line pass did not catch this — the pattern was fragmented across consecutive log entries." \
+            "MEDIUM" \
+            --evidence "Matched: ${hit:0:200}" \
+            --evidence "Window: ${window} lines" \
+            --evidence "Assembled content: ${joined:0:300}" \
+            ${off:+--evidence "Offset: 0x$(printf '%x' "$off")"} \
+            --recommend "Reassemble surrounding log entries to recover the full secret/flag" \
+            --recommend "Check neighboring entries for additional fragments" \
+            --recommend "Rotate the credential if live; submit the flag if CTF"
+          (( cap-- > 0 )) || break 2
+        done
+        # Slide: drop the oldest line
+        window_lines=("${window_lines[@]:1}")
+      fi
+    done < "$f"
+
+    # EOF: check any remaining lines in the window (handles files shorter
+    # than the configured window size — e.g. a 3-line file with a 5-line window).
+    if (( ${#window_lines[@]} >= 2 )); then
+      local actual_window=${#window_lines[@]}
+      local start_line=$(( total_lines - actual_window + 1 ))
+      joined=$(printf '%s ' "${window_lines[@]}")
+      stripped=$(printf '%s' "$joined" | tr -d '[:space:]')
+      for group in $groups; do
+        re="${JUICY_GROUP_RE[$group]:-}"
+        [[ -n "$re" ]] || continue
+        hit=$(_juicy_scatter_match "$joined" "$stripped" "$group" "$re")
+        [[ -n "$hit" ]] || continue
+        match_key="${group}\t${hit:0:120}"
+        if ! _juice_seen "$match_key" scatter; then
+          continue
+        fi
+        sev="${JUICY_GROUP_SEV[$group]:-}"
+        cat="${JUICY_GROUP_CAT[$group]:-}"
+        label="${JUICY_GROUP_LABEL[$group]:-}"
+        off=$(grep -aobF -m1 -f <(printf '%s' "$hit") "$f" 2>/dev/null | head -1 | cut -d: -f1 || echo 0)
+        finding_detailed \
+          "${sev:-MEDIUM}" "${cat:-CREDENTIAL_ACCESS}" \
+          "Juicy strings: ${label} (scattered across lines)" \
+          "$f" \
+          "Log entries ${label} indicator assembled from ${actual_window}-line window (lines ${start_line}–${total_lines}). The single-line pass did not catch this — the pattern was fragmented across consecutive log entries." \
+          "MEDIUM" \
+          --evidence "Matched: ${hit:0:200}" \
+          --evidence "Window: ${actual_window} lines (EOF residual)" \
+          --evidence "Assembled content: ${joined:0:300}" \
+          ${off:+--evidence "Offset: 0x$(printf '%x' "$off")"} \
+          --recommend "Reassemble surrounding log entries to recover the full secret/flag" \
+          --recommend "Check neighboring entries for additional fragments" \
+          --recommend "Rotate the credential if live; submit the flag if CTF"
+        (( cap-- > 0 )) && break
+      done
+    fi
+  else
+    # Binary artifact fallback: slide window over strings cache lines.
+    # Less precise (line boundaries lost) but catches flags split by a single
+    # non-printable byte that `strings` would otherwise separate.
+    [[ -r "$cache" ]] || return 0
+    local window="${JUICY_SCATTER_WINDOW:-5}"
+    local cap="${JUICY_SCATTER_CAP:-3}"
+    local -a lines=()
+    readarray -t lines < "$cache" 2>/dev/null || true
+    (( ${#lines[@]} == 0 )) && return 0
+    local total=${#lines[@]}
+    local groups="flags ssh_keys cloud_keys jwt_bearer secrets passwords connection_uris hashes"
+    local group re hit match_key sev cat label off n
+    for (( i = 0; i < total; i++ )); do
+      local window_lines=()
+      for (( n = 0; n < window && i + n < total; n++ )); do
+        window_lines+=("${lines[i + n]}")
+      done
+      local joined
+      joined=$(printf '%s ' "${window_lines[@]}")
+      for group in $groups; do
+        re="${JUICY_GROUP_RE[$group]:-}"
+        [[ -n "$re" ]] || continue
+        hit=$(printf '%s' "$joined" | grep -aoiPe "$re" 2>/dev/null | head -1 || true)
+        [[ -n "$hit" ]] || continue
+        match_key="${group}\t${hit:0:120}"
+        if ! _juice_seen "$match_key" scatter; then
+          continue
+        fi
+        sev="${JUICY_GROUP_SEV[$group]:-}"
+        cat="${JUICY_GROUP_CAT[$group]:-}"
+        label="${JUICY_GROUP_LABEL[$group]:-}"
+        finding_detailed \
+          "${sev:-MEDIUM}" "${cat:-CREDENTIAL_ACCESS}" \
+          "Juicy strings: ${label} (scattered across strings)" \
+          "$f" \
+          "Strings cache reassembly produced a ${label} match from ${#window_lines[@]} consecutive printable runs. The pattern was fragmented by non-printable bytes in the original artifact." \
+          "MEDIUM" \
+          --evidence "Matched: ${hit:0:200}" \
+          --evidence "Window: ${#window_lines[@]} strings" \
+          --recommend "Carve the surrounding byte range from the original artifact" \
+          --recommend "Verify whether the recovered secret is live"
+      done
+    done
+  fi
+  return 0
+}
 
 # Base64-encoded flag hits found in the current artifact (shared with juicy_scan).
 JUICE_B64_HITS=0
@@ -231,7 +414,7 @@ JUICY_GROUP_RE[log_sensitive_path]='(?i)(?:/etc/(?:shadow|passwd|sudoers|group|s
 
 # ─── Group Selection ────────────────────────────────────────────────────────
 JUICY_BASE_GROUPS="flags ssh_keys cloud_keys jwt_bearer secrets passwords connection_uris hashes"
-JUICY_DEEP_GROUPS="usernames query_creds emails certs webhooks_bots docker_auth azure gcp smtp_creds mssql_creds snowflake pwrsh_cmds sys_paths web_attacks cred_refs"
+JUICY_DEEP_GROUPS="usernames query_creds emails certs webhooks_bots docker_auth azure gcp smtp_creds mssql_creds snowflake pwrsh_cmds web_attacks cred_refs"
 
 _juicy_groups_for() {
   local module="$1"
@@ -251,7 +434,7 @@ _juicy_cache() {
   key=$(printf '%s' "$f" | md5sum | awk '{print $1}')
   local dir="$TMPROOT/juice"
   mkdir -p "$dir"
-  local cache="$dir/$key.txt"
+  local cache="$dir/${key}.$$"
   [[ -s "$cache" ]] && { echo "$cache"; return 0; }
 
   local sz cap
@@ -374,6 +557,782 @@ _juicy_base64_flags() {
     (( JUICE_B64_HITS >= 5 )) && break
   done <<< "$toks"
   return 0
+}
+
+# ─── Deep Obfuscation Detection ─────────────────────────────────────────────
+# Catches serious obfuscation that single-pass and scatter detection miss:
+# non-consecutive fragment reassembly, whitespace-stripped scanning,
+# control-char stripping, reversal, separator-stripped b64/hex, tag stripping,
+# and ROT/CAESAR variants beyond ROT13.
+# Wired into juicy_scan() below.
+
+# ─── Helper: strip control characters (keep \t \n \r) ───────────────────────
+_juicy_strip_ctrl() {
+  # Remove null bytes and control chars except tab, newline, carriage return.
+  # Splits tokens that were separated by non-printable bytes.
+  tr -d '\000\001\002\003\004\005\006\007\010\011\012\013\014\015\016\017\020\021\022\023\024\025\026\027\030\031\032\033\034\035\036\037' 2>/dev/null || tr -d '\000-\037' 2>/dev/null || cat
+}
+
+# ─── Helper: strip HTML/XML tags ────────────────────────────────────────────
+_juicy_strip_tags() {
+  sed 's/<[^>]*>//g' 2>/dev/null || tr -d '<>' 2>/dev/null || cat
+}
+
+# ─── Helper: strip all whitespace (spaces, tabs, newlines) ──────────────────
+_juicy_strip_ws() {
+  tr -d '[:space:]' 2>/dev/null || tr -d ' \t\n\r' 2>/dev/null || cat
+}
+
+# ─── Helper: strip common separators from base64/hex candidates ─────────────
+_juicy_strip_sep() {
+  # Remove spaces, tabs, colons, dashes, dots between base64/hex chars.
+  # Turns "Z m F s Z W z" into "ZmFsZWz", "66:6c:61:67" into "666c6167".
+  tr -d ' \t\n\r:.-' 2>/dev/null || cat
+}
+
+# ─── Helper: reverse a string (for reversal-obfuscation detection) ──────────
+_juicy_reverse() {
+  local s="$1"
+  local len=${#s}
+  local rev=""
+  local i
+  for (( i = len - 1; i >= 0; i-- )); do
+    rev="${rev}${s:$i:1}"
+  done
+  printf '%s' "$rev"
+}
+
+# ─── Helper: apply ROT-N (Caesar cipher with variable shift) ────────────────
+_juicy_rotn() {
+  local s="$1" n="$2"
+  # Normalize shift to 0-25
+  n=$(( (n % 26 + 26) % 26 ))
+  (( n == 0 )) && { printf '%s' "$s"; return; }
+  # Build translation strings by appending characters directly
+  local upper_from lower_from upper_to lower_to
+  upper_from=$(printf '%s' {A..Z})
+  lower_from=$(printf '%s' {a..z})
+  upper_to=""
+  lower_to=""
+  local c hex
+  for c in {A..Z}; do
+    hex=$(printf '%02x' $(( ($(printf '%d' "'$c") - 65 + n) % 26 + 65 )))
+    upper_to+=$(printf "\\x$hex")
+  done
+  for c in {a..z}; do
+    hex=$(printf '%02x' $(( ($(printf '%d' "'$c") - 97 + n) % 26 + 97 )))
+    lower_to+=$(printf "\\x$hex")
+  done
+  printf '%s' "$s" | tr "$upper_from$lower_from" "$upper_to$lower_to" 2>/dev/null || printf '%s' "$s"
+}
+
+# ─── Deep scatter: reassemble fragments across arbitrary line distances ──────
+# Extracts all lines containing potential flag/secret fragments, sorts by line
+# number, and tries to reassemble them in order. Catches flags split across
+# non-adjacent lines (e.g. line 1 has "flag{", line 50 has "abc", line 100
+# has "}").
+_juicy_deep_scatter() {
+  local f="$1" module="$2" cache="$3"
+  local window="${JUICY_SCATTER_WINDOW:-5}"
+  [[ -r "$f" && -s "$f" ]] || return 0
+
+  local -a frag_lines=()
+  local -a frag_numbers=()
+  local line_num=0
+  local total_frags=0
+
+  # Extract lines with potential flag/secret fragments
+  while IFS= read -r line; do
+    line_num=$((line_num + 1))
+    [[ -z "$line" ]] && continue
+
+    # Check for opening patterns: flag{, AKIA, -----BEGIN, etc.
+    if [[ "$line" =~ (flag|ctf|FLAG|CTF|h4g|AKIA|ASIA|A3T|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|-----BEGIN|secret|token|api[_-]?key|password|passwd|pwd)[[:space:]]*[:=\{] ]]; then
+      frag_lines+=("$line")
+      frag_numbers+=("$line_num")
+      total_frags=$((total_frags + 1))
+    fi
+
+    # Check for closing patterns: }
+    if [[ "$line" =~ []}] ]]; then
+      # Only add if we haven't already captured this line as an opener
+      local already=0
+      for (( i = 0; i < total_frags; i++ )); do
+        [[ "${frag_lines[$i]}" == "$line" ]] && { already=1; break; }
+      done
+      if (( ! already )); then
+        frag_lines+=("$line")
+        frag_numbers+=("$line_num")
+        total_frags=$((total_frags + 1))
+      fi
+    fi
+  done < "$f"
+
+  (( total_frags < 2 )) && return 0
+
+  # Try reassembling consecutive fragments (in line order)
+  local assembled="" prev_num=0
+  local -a assembled_parts=()
+  local gap_threshold=$(( window * 3 ))  # Allow gaps up to 3x window size
+
+  for (( i = 0; i < total_frags; i++ )); do
+    local fnum=${frag_numbers[$i]}
+    local fline="${frag_lines[$i]}"
+
+    if (( i == 0 )); then
+      assembled_parts+=("$fline")
+      prev_num=$fnum
+      continue
+    fi
+
+    local gap=$(( fnum - prev_num ))
+    if (( gap <= gap_threshold )); then
+      # Close enough to be part of the same scattered payload
+      assembled_parts+=("$fline")
+    else
+      # Gap too large — flush current assembly and start new one
+      if (( ${#assembled_parts[@]} >= 2 )); then
+        local joined
+        joined=$(printf '%s ' "${assembled_parts[@]}")
+        local stripped
+        stripped=$(printf '%s' "$joined" | _juicy_strip_ws)
+        _juicy_deep_match "$f" "$module" "$cache" "$stripped" "${assembled_parts[0]}" "$assembled_parts[-1]"
+      fi
+      assembled_parts=("$fline")
+    fi
+    prev_num=$fnum
+  done
+
+  # Flush remaining
+  if (( ${#assembled_parts[@]} >= 2 )); then
+    local joined
+    joined=$(printf '%s ' "${assembled_parts[@]}")
+    local stripped
+    stripped=$(printf '%s' "$joined" | _juicy_strip_ws)
+    _juicy_deep_match "$f" "$module" "$cache" "$stripped" "${assembled_parts[0]}" "${assembled_parts[-1]}"
+  fi
+
+  return 0
+}
+
+# ─── Deep match: check assembled content against juicy groups ────────────────
+_juicy_deep_match() {
+  local f="$1" module="$2" cache="$3" stripped="$4" first="$5" last="$6"
+  local match_key hit hit_full
+  local groups="flags ssh_keys cloud_keys jwt_bearer secrets passwords connection_uris hashes"
+  local group re sev cat label
+
+  for group in $groups; do
+    re="${JUICY_GROUP_RE[$group]:-}"
+    [[ -n "$re" ]] || continue
+
+    # For flags group, use scatter-tuned regex that allows any non-} chars
+    # between { and } (the restrictive char class fails on non-class chars
+    # like timestamps that appear between fragments in assembled content).
+    if [[ "$group" == "flags" ]]; then
+      scatter_re='(?:flag|ctf|h4g|\w*ctf|pwn|thm|htb|chtb|umh4g)\{[^}]{1,512}\}'
+      hit=$(printf '%s' "$stripped" | grep -aoiPe "$scatter_re" 2>/dev/null | head -1 || true)
+    else
+      hit=$(printf '%s' "$stripped" | grep -aoiPe "$re" 2>/dev/null | head -1 || true)
+    fi
+
+    match_key="${group}\t${hit:0:120}"
+    if ! _juice_seen "$match_key" deep_scatter; then
+      continue
+    fi
+
+    sev="${JUICY_GROUP_SEV[$group]:-}"
+    cat="${JUICY_GROUP_CAT[$group]:-}"
+    label="${JUICY_GROUP_LABEL[$group]:-}"
+
+    # Get the full matched content (not just the regex match)
+    if [[ "$group" == "flags" ]]; then
+      hit_full=$(printf '%s' "$stripped" | grep -aoiPe "(?:flag|ctf|h4g|\w*ctf|pwn|thm|htb|chtb|umh4g)\{[^}]{1,512}\}" 2>/dev/null | head -1 || echo "$hit")
+    else
+      hit_full=$(printf '%s' "$stripped" | grep -aoiPe "(?<!\w)${re}" 2>/dev/null | head -1 || echo "$hit")
+    fi
+
+    finding_detailed \
+      "${sev:-MEDIUM}" "${cat:-CREDENTIAL_ACCESS}" \
+      "Juicy strings: ${label} (deep scattered across non-adjacent lines)" \
+      "$f" \
+      "High-value ${label} content was assembled from fragments found across non-adjacent lines in this artifact (lines containing '${first:0:40}...' through '${last:0:40}...'). The single-line and consecutive-line scatter passes did not catch this — the fragments were too far apart." \
+      "${sev:-MEDIUM}" \
+      --evidence "Matched: ${hit_full:0:200}" \
+      --evidence "First fragment: ${first:0:100}" \
+      --evidence "Last fragment: ${last:0:100}" \
+      --recommend "Reassemble the full scattered content from the original artifact" \
+      --recommend "Check all lines between the first and last fragment for additional context" \
+      --recommend "Rotate the credential if live; submit the flag if CTF"
+
+    return 0
+  done
+
+  return 1
+}
+
+# ─── Whitespace-stripped full-file scan ──────────────────────────────────────
+# Strips ALL whitespace from the file and scans the result. Catches per-character
+# spacing obfuscation: "f l a g { t e s t }" → "flag{test}".
+_juicy_ws_strip_scan() {
+  local f="$1" module="$2" cache="$3"
+  [[ -r "$f" && -s "$f" ]] || return 0
+
+  local stripped
+  stripped=$(_juicy_strip_ws < "$f" 2>/dev/null || true)
+  [[ -z "$stripped" || ${#stripped} -lt 10 ]] && return 0
+
+  local groups="flags ssh_keys cloud_keys jwt_bearer secrets passwords connection_uris hashes"
+  local group re hit match_key sev cat label
+
+  for group in $groups; do
+    re="${JUICY_GROUP_RE[$group]:-}"
+    [[ -n "$re" ]] || continue
+
+    # For flags group, use scatter-tuned regex that allows any non-} chars
+    # between { and } (the restrictive char class fails on non-class chars
+    # like ':' that may appear in obfuscated content).
+    if [[ "$group" == "flags" ]]; then
+      local scatter_re='(?:flag|ctf|h4g|\w*ctf|pwn|thm|htb|chtb|umh4g)\{[^}]{1,512}\}'
+      ws_re="$scatter_re"
+    else
+      # Remove leading \b for ws-stripped content (word boundaries are unreliable
+      # when spaces are removed — "flag{test}" has no boundary before "flag" if
+      # the preceding char is a letter from a previous word)
+      ws_re="${re#\\b}"
+    fi
+    hit=$(printf '%s' "$stripped" | grep -aoiPe "$ws_re" 2>/dev/null | head -1 || true)
+    [[ -n "$hit" ]] || continue
+
+    match_key="${group}\t${hit:0:120}"
+    if ! _juice_seen "$match_key" ws_strip; then
+      continue
+    fi
+
+    sev="${JUICY_GROUP_SEV[$group]:-}"
+    cat="${JUICY_GROUP_CAT[$group]:-}"
+    label="${JUICY_GROUP_LABEL[$group]:-}"
+
+    finding_detailed \
+      "${sev:-MEDIUM}" "${cat:-CREDENTIAL_ACCESS}" \
+      "Juicy strings: ${label} (whitespace-stripped detection)" \
+      "$f" \
+      "A ${label} pattern was detected after stripping all whitespace from the artifact. This indicates the content was obfuscated by inserting spaces, tabs, or newlines between characters — a technique used to evade simple string matching." \
+      "${sev:-MEDIUM}" \
+      --evidence "Matched (whitespace-stripped): ${hit:0:200}" \
+      --recommend "Review the original artifact for the whitespace-obfuscated content" \
+      --recommend "Check for additional whitespace-obfuscated strings" \
+      --recommend "Rotate the credential if live; submit the flag if CTF"
+
+    return 0
+  done
+
+  return 1
+}
+
+# ─── Control-character-stripped scan ─────────────────────────────────────────
+# Strips null bytes and control characters, then scans. Catches null-byte
+# separation: "f\x00l\x00a\x00g\x00{\x00t\x00e\x00s\x00t\x00}".
+_juicy_ctrl_strip_scan() {
+  local f="$1" module="$2" cache="$3"
+  [[ -r "$f" && -s "$f" ]] || return 0
+
+  local stripped
+  stripped=$(_juicy_strip_ctrl < "$f" 2>/dev/null | _juicy_strip_ws 2>/dev/null || true)
+  [[ -z "$stripped" || ${#stripped} -lt 10 ]] && return 0
+
+  local groups="flags ssh_keys cloud_keys jwt_bearer secrets passwords connection_uris hashes"
+  local group re hit match_key sev cat label
+
+  for group in $groups; do
+    re="${JUICY_GROUP_RE[$group]:-}"
+    [[ -n "$re" ]] || continue
+
+    # For flags group, use scatter-tuned regex that allows any non-} chars
+    # between { and } (the restrictive char class fails on non-class chars
+    # like ':' that may appear in obfuscated content).
+    if [[ "$group" == "flags" ]]; then
+      ws_re='(?:flag|ctf|h4g|\w*ctf|pwn|thm|htb|chtb|umh4g)\{[^}]{1,512}\}'
+    else
+      ws_re="${re#\\b}"
+    fi
+    hit=$(printf '%s' "$stripped" | grep -aoiPe "$ws_re" 2>/dev/null | head -1 || true)
+    [[ -n "$hit" ]] || continue
+
+    match_key="${group}\t${hit:0:120}"
+    if ! _juice_seen "$match_key" ctrl_strip; then
+      continue
+    fi
+
+    sev="${JUICY_GROUP_SEV[$group]:-}"
+    cat="${JUICY_GROUP_CAT[$group]:-}"
+    label="${JUICY_GROUP_LABEL[$group]:-}"
+
+    finding_detailed \
+      "${sev:-MEDIUM}" "${cat:-CREDENTIAL_ACCESS}" \
+      "Juicy strings: ${label} (control-char-stripped detection)" \
+      "$f" \
+      "A ${label} pattern was detected after stripping null bytes and control characters from the artifact. This indicates the content was obfuscated using non-printable character separation — a technique that defeats both `strings` and simple grep scans." \
+      "${sev:-MEDIUM}" \
+      --evidence "Matched (control-char-stripped): ${hit:0:200}" \
+      --recommend "Review the original artifact binary for the control-char-obfuscated content" \
+      --recommend "Use a hex editor to locate the obfuscated string" \
+      --recommend "Rotate the credential if live; submit the flag if CTF"
+
+    return 0
+  done
+
+  return 1
+}
+
+# ─── Reversal detection ──────────────────────────────────────────────────────
+# Reverses the file content and scans for flag patterns in the reversed form.
+# Catches reversed flags: "}tset{galf" → "flag{test}".
+_juicy_reverse_scan() {
+  local f="$1" module="$2" cache="$3"
+  [[ -r "$f" && -s "$f" ]] || return 0
+
+  local reversed
+  reversed=$(tail -r "$f" 2>/dev/null || {
+    # Fallback: reverse character by character
+    local s=""
+    while IFS= read -r line; do
+      s="${line}${s}"
+    done < "$f"
+    _juicy_reverse "$s"
+  }) 2>/dev/null || true
+
+  [[ -z "$reversed" || ${#reversed} -lt 10 ]] && return 0
+
+  # Also try whitespace-stripped reversed
+  local rev_stripped
+  rev_stripped=$(printf '%s' "$reversed" | _juicy_strip_ws 2>/dev/null || true)
+  [[ -z "$rev_stripped" || ${#rev_stripped} -lt 10 ]] && return 0
+
+  local groups="flags ssh_keys cloud_keys jwt_bearer secrets passwords connection_uris hashes"
+  local group re hit match_key sev cat label
+
+  for group in $groups; do
+    re="${JUICY_GROUP_RE[$group]:-}"
+    [[ -n "$re" ]] || continue
+
+    local ws_re="${re#\b}"
+
+    # Check reversed (with whitespace)
+    hit=$(printf '%s' "$reversed" | grep -aoiPe "$ws_re" 2>/dev/null | head -1 || true)
+    [[ -n "$hit" ]] || continue
+
+    # Reverse the hit back to normal form for reporting
+    local normal_hit
+    normal_hit=$(_juicy_reverse "$hit")
+
+    match_key="${group}\t${normal_hit:0:120}"
+    if ! _juice_seen "$match_key" reverse; then
+      continue
+    fi
+
+    sev="${JUICY_GROUP_SEV[$group]:-}"
+    cat="${JUICY_GROUP_CAT[$group]:-}"
+    label="${JUICY_GROUP_LABEL[$group]:-}"
+
+    finding_detailed \
+      "${sev:-MEDIUM}" "${cat:-CREDENTIAL_ACCESS}" \
+      "Juicy strings: ${label} (reversal-detected)" \
+      "$f" \
+      "A ${label} pattern was detected in reversed form. The content was obfuscated by reversing the string — a simple but effective technique against forward-only scanners." \
+      "${sev:-MEDIUM}" \
+      --evidence "Matched (reversed): ${hit:0:200}" \
+      --evidence "Normal form: ${normal_hit:0:200}" \
+      --recommend "Review the original artifact for the reversed content" \
+      --recommend "Check for additional reversed strings" \
+      --recommend "Rotate the credential if live; submit the flag if CTF"
+
+    return 0
+  done
+
+  # Also check whitespace-stripped reversed
+  for group in $groups; do
+    re="${JUICY_GROUP_RE[$group]:-}"
+    [[ -n "$re" ]] || continue
+
+    local ws_re="${re#\b}"
+    hit=$(printf '%s' "$rev_stripped" | grep -aoiPe "$ws_re" 2>/dev/null | head -1 || true)
+    [[ -n "$hit" ]] || continue
+
+    local normal_hit
+    normal_hit=$(_juicy_reverse "$hit")
+
+    match_key="${group}\t${normal_hit:0:120}"
+    if ! _juice_seen "$match_key" reverse_ws; then
+      continue
+    fi
+
+    sev="${JUICY_GROUP_SEV[$group]:-}"
+    cat="${JUICY_GROUP_CAT[$group]:-}"
+    label="${JUICY_GROUP_LABEL[$group]:-}"
+
+    finding_detailed \
+      "${sev:-MEDIUM}" "${cat:-CREDENTIAL_ACCESS}" \
+      "Juicy strings: ${label} (reversal-detected, whitespace-stripped)" \
+      "$f" \
+      "A ${label} pattern was detected in reversed and whitespace-stripped form — combining two obfuscation techniques." \
+      "${sev:-MEDIUM}" \
+      --evidence "Matched (reversed+ws-stripped): ${hit:0:200}" \
+      --evidence "Normal form: ${normal_hit:0:200}" \
+      --recommend "Review the original artifact for the obfuscated content" \
+      --recommend "Rotate the credential if live; submit the flag if CTF"
+
+    return 0
+  done
+
+  return 1
+}
+
+# ─── Separator-stripped base64/hex scan ──────────────────────────────────────
+# Extracts base64/hex tokens with separators (spaces, colons, dashes) and
+# strips the separators before decoding. Catches "Z m F s Z W z" and
+# "66:6c:61:67" style obfuscation.
+# Scans BOTH the raw file AND the strings cache — separated tokens may not
+# survive the `strings` filter if spaces break the printable run.
+_juicy_sep_strip_scan() {
+  local f="$1" module="$2" cache="$3"
+  [[ -r "$f" && -s "$f" ]] || return 0
+
+  local candidates=""
+
+  # Scan raw file for base64-like tokens with separators
+  candidates=$(grep -aoP '[A-Za-z0-9+\/]{4,}(?:[ \t:.\-][A-Za-z0-9+\/]{4,}){2,}|[0-9a-fA-F]{2,}(?:[ \t:.\-][0-9a-fA-F]{2,}){2,}' "$f" 2>/dev/null | head -n 100 || true)
+
+  # Also check strings cache
+  if [[ -n "$candidates" ]]; then
+    :
+  else
+    candidates=$(grep -aoP '[A-Za-z0-9+\/]{4,}(?:[ \t:.\-][A-Za-z0-9+\/]{4,}){2,}|[0-9a-fA-F]{2,}(?:[ \t:.\-][0-9a-fA-F]{2,}){2,}' "$cache" 2>/dev/null | head -n 100 || true)
+  fi
+
+  [[ -z "$candidates" ]] && return 0
+
+  local group re hit match_key sev cat label
+  local groups="flags secrets passwords cloud_keys jwt_bearer ssh_keys connection_uris hashes"
+
+  while IFS= read -r cand; do
+    [[ -z "$cand" || ${#cand} -lt 12 ]] && continue
+
+    # Strip separators
+    local stripped
+    stripped=$(printf '%s' "$cand" | tr -d ' \t\n\r:.-' 2>/dev/null || true)
+    [[ -z "$stripped" || ${#stripped} -lt 12 ]] && continue
+
+    # Try decoding the stripped version
+    dec_run "$stripped" 4 || continue
+    [[ -n "$DEC" ]] && [[ "$DEC" != "$stripped" ]] || continue
+
+    # Check if decoded content matches any juicy group
+    local decoded="$DEC"
+    local steps="${DECODE_STEPS:-}"
+    local found_group=""
+
+    for group in $groups; do
+      re="${JUICY_GROUP_RE[$group]:-}"
+      [[ -n "$re" ]] || continue
+      if printf '%s' "$decoded" | grep -aqiPe "$re" 2>/dev/null; then
+        found_group="$group"
+        break
+      fi
+    done
+
+    [[ -n "$found_group" ]] || continue
+
+    match_key="${found_group}\t${decoded:0:120}"
+    if ! _juice_seen "$match_key" sep_strip; then
+      continue
+    fi
+
+    sev="${JUICY_GROUP_SEV[$found_group]:-}"
+    cat="${JUICY_GROUP_CAT[$found_group]:-}"
+    label="${JUICY_GROUP_LABEL[$found_group]:-}"
+
+    finding_detailed \
+      "${sev:-MEDIUM}" "${cat:-CREDENTIAL_ACCESS}" \
+      "Encoded ${label} revealed by separator-stripped decode" \
+      "$f" \
+      "A ${label} pattern was found after stripping separators from an encoded token and decoding it. The original token used separators to evade detection, then was encoded (${steps})." \
+      "${sev:-MEDIUM}" \
+      --evidence "Pattern: ${label}" \
+      --evidence "Decoded: ${decoded:0:200}" \
+      --evidence "Encoded (with separators): ${cand:0:200}" \
+      --evidence "Steps: ${steps}" \
+      --recommend "Validate the recovered string; rotate it if it is a live credential" \
+      --recommend "Check for additional separator-obfuscated encoded tokens"
+
+    return 0
+  done <<< "$candidates"
+
+  return 1
+}
+
+# ─── Tag-stripped scan ───────────────────────────────────────────────────────
+# Strips HTML/XML tags from the file and scans the result. Catches
+# "f<a>l<b>g{c<d>d{e}f<g>}" style obfuscation where tags are inserted
+# between characters.
+_juicy_tag_strip_scan() {
+  local f="$1" module="$2" cache="$3"
+  [[ -r "$f" && -s "$f" ]] || return 0
+
+  # Only run on files that appear to contain tags (have < and > with text between)
+  if ! grep -qP '<[a-zA-Z][^>]*>' "$f" 2>/dev/null; then
+    return 0
+  fi
+
+  # Try two stripping strategies: (1) remove tags entirely, (2) replace tags
+  # with their inner text (handles cases where tag names ARE the obfuscated chars,
+  # e.g. "f<a>l<b>g" where <a> and <b> are noise but the real chars are
+  # between/around them — actually for "f<a>l<b>g{c<d>d{e}f<g>}" the tags
+  # contain chars that belong in the flag, so replace tags with their text content).
+  local stripped_remove stripped_replace
+  stripped_remove=$(_juicy_strip_tags < "$f" 2>/dev/null | _juicy_strip_ws 2>/dev/null || true)
+  # Replace tags with their content: <tag>text</tag> → text, <tag/> → empty
+  stripped_replace=$(sed 's/<[^>]*>//g' < "$f" 2>/dev/null | _juicy_strip_ws 2>/dev/null || true)
+  # Also try: tags where the tag name IS the character — extract tag names
+  # "f<a>l<b>g" → tag names are a, b → "falg"
+  stripped_tags_as_chars=$(grep -oaP '<([a-zA-Z0-9]+)[^>]*>' "$f" 2>/dev/null | cut -d: -f2 | tr -d '\n' 2>/dev/null || true)
+  [[ -z "$stripped_remove" && -z "$stripped_replace" && -z "$stripped_tags_as_chars" ]] && return 0
+
+  local groups="flags ssh_keys cloud_keys jwt_bearer secrets passwords connection_uris hashes"
+  local group re hit match_key sev cat label ws_re
+
+  for group in $groups; do
+    re="${JUICY_GROUP_RE[$group]:-}"
+    [[ -n "$re" ]] || continue
+
+    # For flags group, use scatter-tuned regex that allows any non-} chars
+    # between { and } (the restrictive char class fails on non-class chars
+    # like ':' that may appear in obfuscated content).
+    if [[ "$group" == "flags" ]]; then
+      ws_re='(?:flag|ctf|h4g|\w*ctf|pwn|thm|htb|chtb|umh4g)\{[^}]{1,512}\}'
+    else
+      ws_re="${re#\\b}"
+    fi
+
+    # Try each stripping strategy
+    hit=""
+    if [[ -n "$stripped_remove" ]]; then
+      hit=$(printf '%s' "$stripped_remove" | grep -aoiPe "$ws_re" 2>/dev/null | head -1 || true)
+    fi
+    if [[ -z "$hit" && -n "$stripped_replace" ]]; then
+      hit=$(printf '%s' "$stripped_replace" | grep -aoiPe "$ws_re" 2>/dev/null | head -1 || true)
+    fi
+    if [[ -z "$hit" && -n "$stripped_tags_as_chars" ]]; then
+      hit=$(printf '%s' "$stripped_tags_as_chars" | grep -aoiPe "$ws_re" 2>/dev/null | head -1 || true)
+    fi
+    [[ -n "$hit" ]] || continue
+
+    match_key="${group}\t${hit:0:120}"
+    if ! _juice_seen "$match_key" tag_strip; then
+      continue
+    fi
+
+    sev="${JUICY_GROUP_SEV[$group]:-}"
+    cat="${JUICY_GROUP_CAT[$group]:-}"
+    label="${JUICY_GROUP_LABEL[$group]:-}"
+
+    finding_detailed \
+      "${sev:-MEDIUM}" "${cat:-CREDENTIAL_ACCESS}" \
+      "Juicy strings: ${label} (tag-stripped detection)" \
+      "$f" \
+      "A ${label} pattern was detected after stripping HTML/XML tags from the artifact. The content was obfuscated by inserting tags between characters — a technique that hides the real content from simple string extraction." \
+      "${sev:-MEDIUM}" \
+      --evidence "Matched (tag-stripped): ${hit:0:200}" \
+      --recommend "Review the original artifact for the tag-obfuscated content" \
+      --recommend "Check for additional tag-obfuscated strings" \
+      --recommend "Rotate the credential if live; submit the flag if CTF"
+
+    return 0
+  done
+
+  return 1
+}
+
+# ─── ROT-N scan (Caesar cipher variants beyond ROT13) ───────────────────────
+# Tries ROT-1 through ROT-25 on brace-shaped tokens and checks for flag patterns.
+# ROT13 is already handled separately; this catches ROT3, ROT5, ROT8, ROT21, etc.
+_juicy_rotn_scan() {
+  local f="$1" module="$2" cache="$3"
+  [[ -r "$f" && -s "$f" ]] || return 0
+
+  # Extract brace-shaped tokens (potential flags in some rotated form)
+  local toks
+  toks=$(grep -aoP '[A-Za-z][A-Za-z0-9_./+=-]*\{[A-Za-z0-9_./+=:,-]{4,100}\}' "$cache" 2>/dev/null \
+    | awk 'length($0) <= 300' | head -n 2000 | sort -u | head -n 60 || true)
+
+  [[ -n "$toks" ]] || return 0
+
+  local tok dec flag
+  local groups="flags secrets cred_refs"
+  local g re
+
+  while IFS= read -r tok; do
+    [[ -n "$tok" ]] || continue
+
+    # Skip if this already matches a group in its raw form (no rotation needed)
+    for g in $groups; do
+      re="${JUICY_GROUP_RE[$g]:-}"
+      [[ -n "$re" ]] || continue
+      if printf '%s' "$tok" | grep -aqiPe "$re" 2>/dev/null; then
+        continue 2
+      fi
+    done
+
+    # Try ROT-1 through ROT-25 (skip ROT-13, already handled)
+    for (( n = 1; n <= 25; n++ )); do
+      (( n == 13 )) && continue
+      dec=$(_juicy_rotn "$tok" "$n")
+      [[ "$dec" != "$tok" ]] || continue
+
+      for g in $groups; do
+        re="${JUICY_GROUP_RE[$g]:-}"
+        [[ -n "$re" ]] || continue
+        flag=$(printf '%s' "$dec" | grep -aoiPe "$re" 2>/dev/null | head -1 || true)
+        [[ -n "$flag" ]] && break
+      done
+      [[ -n "$flag" ]] && break
+    done
+
+    [[ -n "$flag" ]] || continue
+
+    local match_key="${g}\t${flag:0:120}"
+    if ! _juice_seen "$match_key" rotn; then
+      continue
+    fi
+
+    local off
+    off=$(grep -aobF -m1 -- "$tok" "$f" 2>/dev/null | head -1 | cut -d: -f1)
+
+    finding_detailed \
+      "HIGH" "$CATEGORY_HIDDEN_DATA" \
+      "ROT-${n}-encoded flag revealed by decode" \
+      "$f" \
+      "A brace-shaped token in this artifact decrypts via ROT-${n} (Caesar cipher with shift ${n}) to a CTF flag pattern. This is a variant of the classic pico-style obfuscation that uses a non-standard rotation to evade ROT13-only scans." \
+      "HIGH" \
+      --evidence "Matched: ${flag}" \
+      --evidence "Encoded: ${tok}" \
+      --evidence "Steps: rot${n}" \
+      ${off:+--evidence "Offset: 0x$(printf '%x' "$off")"} \
+      --recommend "Decode and submit the flag; record where it surfaced" \
+      --recommend "Check for ROT-${n} or other Caesar variants of the same string elsewhere in the case"
+
+    return 0
+  done <<< "$toks"
+
+  return 1
+}
+
+# ─── Hex-encoded content scan ────────────────────────────────────────────────
+# Extracts pure hex strings (32+ hex chars), decodes them, and checks for
+# juicy group matches. Catches flags/conents encoded as hex.
+_juicy_hex_scan() {
+  local f="$1" module="$2" cache="$3"
+  [[ -r "$f" && -s "$f" ]] || return 0
+
+  local hex_tokens
+  hex_tokens=$(grep -aoP '(?<![0-9a-fA-F])[0-9a-fA-F]{32,}(?![0-9a-fA-F]{1,4})' "$cache" 2>/dev/null \
+    | awk 'length($0) >= 32 && length($0) <= 400' | head -n 2000 | sort -u | head -n 60 || true)
+
+  [[ -n "$hex_tokens" ]] || return 0
+
+  local tok dec hit match_key
+  local groups="flags secrets passwords cloud_keys jwt_bearer ssh_keys connection_uris hashes"
+  local group re sev cat label
+
+  while IFS= read -r tok; do
+    [[ -n "$tok" ]] || continue
+    (( ${#tok} % 2 != 0 )) && continue
+
+    dec_run "$tok" 4 || continue
+    [[ -n "$DEC" ]] && [[ "$DEC" != "$tok" ]] || continue
+
+    local decoded="$DEC"
+    local steps="${DECODE_STEPS:-}"
+    local found_group=""
+
+    for group in $groups; do
+      re="${JUICY_GROUP_RE[$group]:-}"
+      [[ -n "$re" ]] || continue
+      if printf '%s' "$decoded" | grep -aqiPe "$re" 2>/dev/null; then
+        found_group="$group"
+        break
+      fi
+    done
+
+    [[ -n "$found_group" ]] || continue
+
+    match_key="${found_group}\t${decoded:0:120}"
+    if ! _juice_seen "$match_key" hex; then
+      continue
+    fi
+
+    sev="${JUICY_GROUP_SEV[$found_group]:-}"
+    cat="${JUICY_GROUP_CAT[$found_group]:-}"
+    label="${JUICY_GROUP_LABEL[$found_group]:-}"
+
+    local off
+    off=$(grep -aobF -m1 -- "$tok" "$f" 2>/dev/null | head -1 | cut -d: -f1)
+
+    finding_detailed \
+      "${sev:-MEDIUM}" "${cat:-CREDENTIAL_ACCESS}" \
+      "Hex-encoded ${label} revealed by decode" \
+      "$f" \
+      "A ${label} pattern was found after decoding a hex-encoded token. The original content was hex-encoded to evade detection." \
+      "${sev:-MEDIUM}" \
+      --evidence "Pattern: ${label}" \
+      --evidence "Decoded: ${decoded:0:200}" \
+      --evidence "Encoded: ${tok:0:200}" \
+      --evidence "Steps: ${steps}" \
+      ${off:+--evidence "Offset: 0x$(printf '%x' "$off")"} \
+      --recommend "Validate the recovered string; rotate it if it is a live credential" \
+      --recommend "Check for additional hex-encoded tokens"
+
+    return 0
+  done <<< "$hex_tokens"
+
+  return 1
+}
+
+# ─── Deep obfuscation scan entry point ───────────────────────────────────────
+# Runs all deep obfuscation detection passes. Called from juicy_scan() after
+# the standard scans (single-line, scatter, b64, rot13, decode).
+_juicy_deep_obfuscation_scan() {
+  local f="$1" module="$2" cache="$3"
+
+  (( JUICY_SCAN )) || return 0
+  [[ -f "$f" ]] || return 0
+
+  # Only run deep obfuscation scans in deep mode or when explicitly enabled
+  [[ "$MODE" == "deep" || "${JUICY_DEEP_OBFUSCATION:-0}" == "1" ]] || return 0
+
+  # 1. Non-consecutive deep scatter
+  _juicy_deep_scatter "$f" "$module" "$cache"
+
+  # 2. Whitespace-stripped full-file scan
+  _juicy_ws_strip_scan "$f" "$module" "$cache"
+
+  # 3. Control-character-stripped scan
+  _juicy_ctrl_strip_scan "$f" "$module" "$cache"
+
+  # 4. Reversal detection
+  _juicy_reverse_scan "$f" "$module" "$cache"
+
+  # 5. Separator-stripped base64/hex scan
+  _juicy_sep_strip_scan "$f" "$module" "$cache"
+
+  # 6. Tag-stripped scan
+  _juicy_tag_strip_scan "$f" "$module" "$cache"
+
+  # 7. ROT-N scan (Caesar variants beyond ROT13)
+  _juicy_rotn_scan "$f" "$module" "$cache"
+
+  # 8. Hex-encoded content scan
+  _juicy_hex_scan "$f" "$module" "$cache"
 }
 
 # ─── ROT13 Pass ─────────────────────────────────────────────────────────────
@@ -519,7 +1478,7 @@ _juicy_decode_pass() {
 # TMPROOT so child shells see the same reserved values. Returns 0 when the
 # value is new (caller reports), 1 when already reserved.
 _juice_seen() {
-  local seenf="${TMPROOT:-/tmp}/.juice_seen.tsv" k
+  local seenf="${TMPROOT:-/tmp}/.juice_seen.$$" k
   printf -v k '%s\t%s' "$1" "$2"
   grep -aqF -- "$k" "$seenf" 2>/dev/null && return 1
   printf '%s\n' "$k" >> "$seenf" 2>/dev/null
@@ -587,6 +1546,9 @@ juicy_scan() {
     fi
   done
 
+  # Scatter detection: reassemble consecutive lines to catch fragmented patterns
+  _juicy_scatter_detect "$f" "$module" "$cache"
+
   # Base64-encoded flags (e.g. EXIF License field holding an encoded flag)
   JUICE_B64_HITS=0
   _juicy_base64_flags "$f" "$module" "$cache"
@@ -598,6 +1560,12 @@ juicy_scan() {
 
   # Chained decode pass (b64 -> hex -> URL) over all encoded-looking strings
   _juicy_decode_pass "$f" "$module" "$cache"
+
+  # Deep obfuscation scan: non-consecutive scatter, ws-strip, ctrl-strip,
+  # reversal, separator-stripped b64/hex, tag-strip, ROT-N, hex-encoded.
+  # Only runs in deep mode; catches obfuscation that single-pass and
+  # consecutive-line scatter miss.
+  _juicy_deep_obfuscation_scan "$f" "$module" "$cache"
 
   # Aggregated severity rules
   if (( high > 0 )) || (( b64hits > 0 )); then

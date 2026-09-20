@@ -430,12 +430,12 @@ _git_dangling() {
   log_value "Unreachable objects" "$unreachable_count"
 
   if (( unreachable_count > 0 )); then
-    # Type breakdown
+    # Type breakdown (column 2 of TSV = type)
     local dangling_commits dangling_trees dangling_blobs dangling_tags
-    dangling_commits=$(grep -c 'commit$' "$dangling_file" 2>/dev/null || true)
-    dangling_trees=$(grep -c 'tree$' "$dangling_file" 2>/dev/null || true)
-    dangling_blobs=$(grep -c 'blob$' "$dangling_file" 2>/dev/null || true)
-    dangling_tags=$(grep -c 'tag$' "$dangling_file" 2>/dev/null || true)
+    dangling_commits=$(awk -F'\t' '$2=="commit"' "$dangling_file" 2>/dev/null | wc -l || echo 0)
+    dangling_trees=$(awk -F'\t' '$2=="tree"' "$dangling_file" 2>/dev/null | wc -l || echo 0)
+    dangling_blobs=$(awk -F'\t' '$2=="blob"' "$dangling_file" 2>/dev/null | wc -l || echo 0)
+    dangling_tags=$(awk -F'\t' '$2=="tag"' "$dangling_file" 2>/dev/null | wc -l || echo 0)
 
     log_value "  dangling commits" "$dangling_commits"
     log_value "  dangling trees" "$dangling_trees"
@@ -450,7 +450,7 @@ _git_dangling() {
 
     # Dangling blobs — extract content for juicy scan
     local dangling_blob_hashes
-    dangling_blob_hashes=$(grep 'blob$' "$dangling_file" 2>/dev/null | cut -f1 || true)
+    dangling_blob_hashes=$(awk -F'\t' '$2=="blob"{print $1}' "$dangling_file" 2>/dev/null || true)
     if [[ -n "$dangling_blob_hashes" ]]; then
       log_dim "  Extracting dangling blob content for analysis..."
       local blob_dir="$work/dangling_blobs"
@@ -463,6 +463,17 @@ _git_dangling() {
           log_dim "    Extracted: ${blob_hash:0:7} ($(size_h "$blob_out"))"
         fi
       done <<< "$dangling_blob_hashes"
+    fi
+
+    # Scan extracted dangling blobs with juicy engine
+    if declare -F juicy_scan >/dev/null 2>&1; then
+      if [[ -d "$blob_dir" ]]; then
+        local blob_file
+        for blob_file in "$blob_dir"/*.blob; do
+          [[ -f "$blob_file" ]] || continue
+          juicy_scan "$blob_file" "git_dangling"
+        done
+      fi
     fi
 
     # Rule: high number of unreachable objects may indicate anti-forensics
