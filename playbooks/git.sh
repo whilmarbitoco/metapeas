@@ -29,7 +29,10 @@ playbook_git() {
   log_value "Repository root" "$repo_root"
   log_value "HEAD branch" "$(cat "$work/git_head" 2>/dev/null || echo 'detached')"
 
-  # ─── 2. Enumerate refs ────────────────────────────────────────────────────
+  # ─── 2. Git environment analysis ────────────────────────────────────────────
+  _git_environment_analysis "$repo_root" "$work"
+
+  # ─── 3. Enumerate refs ────────────────────────────────────────────────────
   _git_enum_refs "$repo_root" "$work"
 
   # ─── 3. Enumerate commits ─────────────────────────────────────────────────
@@ -63,6 +66,321 @@ playbook_git() {
 
   # ─── 12. Produce prioritized findings ─────────────────────────────────────
   _git_priority_findings "$work"
+}
+
+# ─── Git Environment Analysis ─────────────────────────────────────────────────
+# Checks git environment artifacts that may contain forensic value:
+# hooks, config credentials, submodules, notes, reflog, packed refs, LFS, alternates.
+_git_environment_analysis() {
+  local repo_root="$1" work="$2"
+  local git_dir="$repo_root/.git"
+
+  report_check_header "Git environment analysis"
+
+  # ─── 1. Git hooks ──────────────────────────────────────────────────────────
+  local hooks_dir="$git_dir/hooks"
+  if [[ -d "$hooks_dir" ]]; then
+    local hook_count=0
+    local active_hooks=""
+    local hook_files
+    hook_files=$(find "$hooks_dir" -type f -not -name '*.sample' 2>/dev/null || true)
+    if [[ -n "$hook_files" ]]; then
+      while IFS= read -r hf; do
+        [[ -z "$hf" ]] && continue
+        local hname=$(basename "$hf")
+        hook_count=$((hook_count + 1))
+        active_hooks="$active_hooks $hname"
+        log_dim "  Active hook: $hname ($(size_h "$hf"))"
+      done <<< "$hook_files"
+    fi
+    log_value "Git hooks" "$([ "$hook_count" -gt 0 ] && echo "$hook_count active" || echo "none (templates only)")"
+
+    if (( hook_count > 0 )); then
+      finding_detailed \
+        "POTENTIAL" "$CATEGORY_INITIAL_ACCESS" \
+        "Git hooks present — review for malicious code or credentials" \
+        "$hooks_dir" \
+        "Git hook scripts were found in the repository. Hooks execute automatically on git events (pre-commit, post-commit, pre-push, etc.) and can contain malicious code, credentials, or persistence mechanisms. In a forensic context, hooks may have been used to exfiltrate data or maintain access." \
+        "MEDIUM" \
+        --evidence "Active hooks: $(echo $active_hooks | tr ' ' '\n' | tr '\n' ', ')" \
+        --evidence "Hook directory: $hooks_dir" \
+        --recommend "Review each hook script for suspicious code or credentials" \
+        --recommend "Check git config for hook path overrides (core.hooksPath)" \
+        --recommend "Compare hook scripts against known-good templates"
+    fi
+  else
+    log_value "Git hooks" "none"
+  fi
+
+  # ─── 2. Git config credentials ─────────────────────────────────────────────
+  local config_file="$git_dir/config"
+  if [[ -f "$config_file" ]]; then
+    local config_issues=0
+    # Check for URLs with embedded credentials
+    local cred_urls
+    cred_urls=$(grep -E '^\s*url\s*=' "$config_file" 2>/dev/null | grep -E '://[^:]+:[^@]+@' || true)
+    if [[ -n "$cred_urls" ]]; then
+      config_issues=$((config_issues + 1))
+      log_dim "  URLs with embedded credentials:"
+      printf '%s\n' "$cred_urls" | while IFS= read -r line; do
+        log_dim "    $line"
+      done
+    fi
+    # Check for credential helper settings
+    local cred_helpers
+    cred_helpers=$(grep -E 'credential\.helper' "$config_file" 2>/dev/null || true)
+    if [[ -n "$cred_helpers" ]]; then
+      config_issues=$((config_issues + 1))
+      log_dim "  Credential helper settings:"
+      printf '%s\n' "$cred_helpers" | while IFS= read -r line; do
+        log_dim "    $line"
+      done
+    fi
+    # Check for http.proxy settings that may exfiltrate
+    local proxies
+    proxies=$(grep -E 'http\.proxy|https\.proxy' "$config_file" 2>/dev/null || true)
+    if [[ -n "$proxies" ]]; then
+      config_issues=$((config_issues + 1))
+      log_dim "  Proxy settings:"
+      printf '%s\n' "$proxies" | while IFS= read -r line; do
+        log_dim "    $line"
+      done
+    fi
+    # Check for sensitive key values (privkey, password, token, secret in config values)
+    local sensitive_vals
+    sensitive_vals=$(grep -iE '(privkey|private[key\s]*|password|passwd|pwd|token|secret|api[_-]?key|credential)' "$config_file" 2>/dev/null | grep -v '^\s*#' || true)
+    if [[ -n "$sensitive_vals" ]]; then
+      config_issues=$((config_issues + 1))
+      log_dim "  Sensitive values in config:"
+      printf '%s\n' "$sensitive_vals" | while IFS= read -r line; do
+        log_dim "    $line"
+      done
+    fi
+
+    log_value "Config credentials" "$([ "$config_issues" -gt 0 ] && echo "$config_issues issue(s)" || echo "none")"
+
+    if (( config_issues > 0 )); then
+      finding_detailed \
+        "HIGH" "$CATEGORY_CREDENTIAL_ACCESS" \
+        "Credentials or sensitive configuration in .git/config" \
+        "$config_file" \
+        "Git configuration contains settings that may expose credentials or exfiltrate data. URLs with embedded credentials, credential helpers, or proxy settings can leak authentication material or route traffic through attacker-controlled endpoints." \
+        "HIGH" \
+        --evidence "Config issues found: $config_issues" \
+        --recommend "Remove embedded credentials from URLs; use credential helpers or netrc instead" \
+        --recommend "Review credential helper configuration for insecure storage" \
+        --recommend "Verify proxy settings point to legitimate endpoints"
+    fi
+  else
+    log_value "Config credentials" "none"
+  fi
+
+  # ─── 3. Git submodules ──────────────────────────────────────────────────────
+  local submodules_dir="$git_dir/modules"
+  local gitmodules_file="$repo_root/.gitmodules"
+  local has_submodules=0
+
+  if [[ -d "$submodules_dir" ]] || [[ -f "$gitmodules_file" ]]; then
+    has_submodules=1
+  fi
+
+  # Also check for submodule entries in the index
+  if [[ -f "$git_dir/index" ]]; then
+    local submodule_entries
+    submodule_entries=$(git -C "$repo_root" ls-files --stage 2>/dev/null | grep '^160000' || true)
+    if [[ -n "$submodule_entries" ]]; then
+      has_submodules=1
+    fi
+  fi
+
+  log_value "Submodules" "$([ "$has_submodules" -eq 1 ] && echo "present" || echo "none")"
+
+  if (( has_submodules )); then
+    local submodule_info=""
+    if [[ -f "$gitmodules_file" ]]; then
+      submodule_info=$(grep -E '^\s*path\s*=' "$gitmodules_file" 2>/dev/null | sed 's/.*= //' | tr '\n' ', ')
+    fi
+    if [[ -d "$submodules_dir" ]]; then
+      local sub_count
+      sub_count=$(find "$submodules_dir" -maxdepth 1 -type d 2>/dev/null | wc -l)
+      submodule_info="$submodule_info ($sub_count submodule repos in .git/modules)"
+    fi
+
+    finding_detailed \
+      "INTERESTING" "$CATEGORY_RECONNAISSANCE" \
+      "Git submodules present — analyze submodule repos for secrets" \
+      "$repo_root" \
+      "Git submodules were detected in this repository. Submodules are separate git repositories embedded within the main repository. They may contain independent secrets, credentials, or forensic artifacts not present in the main repository's history." \
+      "MEDIUM" \
+      --evidence "Submodule paths: ${submodule_info:-none}" \
+      --recommend "Analyze each submodule repository separately with MetaPEAS" \
+      --recommend "Check if submodules have been updated with sensitive content" \
+      --recommend "Review .gitmodules for suspicious remote URLs"
+  fi
+
+  # ─── 4. Git notes ───────────────────────────────────────────────────────────
+  local notes_ref="refs/notes/commits"
+  local has_notes=0
+
+  # Check if notes ref exists
+  if git -C "$repo_root" show-ref --verify --quiet "refs/notes/commits" 2>/dev/null; then
+    has_notes=1
+  elif git -C "$repo_root" for-each-ref --format='%(refname)' refs/notes/ 2>/dev/null | grep -q .; then
+    has_notes=1
+  fi
+
+  # Also check packed refs
+  local packed_refs="$git_dir/packed-refs"
+  if [[ -f "$packed_refs" ]] && grep -q 'refs/notes/' "$packed_refs" 2>/dev/null; then
+    has_notes=1
+  fi
+
+  log_value "Git notes" "$([ "$has_notes" -eq 1 ] && echo "present" || echo "none")"
+
+  if (( has_notes )); then
+    local note_count
+    note_count=$(git -C "$repo_root" notes list 2>/dev/null | wc -l || echo 0)
+
+    finding_detailed \
+      "INTERESTING" "$CATEGORY_RECONNAISSANCE" \
+      "Git notes present — may contain hidden annotations" \
+      "$repo_root" \
+      "Git notes were detected in this repository. Notes are annotations attached to commits that are stored separately from the commit history. They can contain hidden metadata, annotations, or potentially sensitive information not visible in the standard git log." \
+      "LOW" \
+      --evidence "Notes ref: refs/notes/commits" \
+      --evidence "Note count: $note_count" \
+      --recommend "Review git notes content: git notes list" \
+      --recommend "Check note content for each commit: git notes show <commit>" \
+      --recommend "Examine note commit objects for hidden data"
+  fi
+
+  # ─── 5. Reflog state ────────────────────────────────────────────────────────
+  local logs_dir="$git_dir/logs"
+  local reflog_present=0
+  local reflog_cleared=0
+
+  if [[ -d "$logs_dir" ]]; then
+    local log_files
+    log_files=$(find "$logs_dir" -type f 2>/dev/null || true)
+    if [[ -n "$log_files" ]]; then
+      reflog_present=1
+      local log_count
+      log_count=$(echo "$log_files" | wc -l)
+      local log_size
+      log_size=$(du -sh "$logs_dir" 2>/dev/null | cut -f1)
+      log_value "Reflog" "present ($log_count files, ${log_size:-unknown})"
+
+      # Check for expire/expire-unreachable records indicating cleanup
+      if grep -q 'expire\|expire-unreachable' "$logs_dir"/* 2>/dev/null; then
+        reflog_cleared=1
+      fi
+    else
+      log_value "Reflog" "directory exists but empty"
+    fi
+  else
+    log_value "Reflog" "not present"
+  fi
+
+  if (( reflog_cleared )); then
+    finding_detailed \
+      "POTENTIAL" "$CATEGORY_ANTI_FORENSICS" \
+      "Reflog cleanup records detected — possible anti-forensics" \
+      "$logs_dir" \
+      "Evidence of reflog expiration or cleanup was found. Reflog records the history of where HEAD and branches have pointed, providing a timeline of repository activity even after commits are reset, amended, or removed. Intentional clearing of reflog data may indicate an attempt to hide activity." \
+      "MEDIUM" \
+      --evidence "Reflog cleanup records present" \
+      --recommend "Check if reflog was recently cleared: git reflog expire --check" \
+      --recommend "Correlate with other anti-forensics indicators (dangling objects, filter-branch)" \
+      --recommend "If reflog is still partially available, extract all entries for timeline analysis"
+  elif (( reflog_present )); then
+    log_arrow "Reflog available — review for additional history not in branch commits"
+  fi
+
+  # ─── 6. Packed refs ─────────────────────────────────────────────────────────
+  local packed_refs_file="$git_dir/packed-refs"
+  if [[ -f "$packed_refs_file" ]]; then
+    local packed_count
+    packed_count=$(wc -l < "$packed_refs_file" 2>/dev/null || echo 0)
+    local packed_branches
+    packed_branches=$(grep -c 'refs/heads/' "$packed_refs_file" 2>/dev/null || echo 0)
+
+    log_value "Packed refs" "$(wc -l < "$packed_refs_file" 2>/dev/null || echo 0) refs ($packed_branches branches)"
+
+    if (( packed_count > 0 )); then
+      finding_detailed \
+        "INTERESTING" "$CATEGORY_RECONNAISSANCE" \
+        "Packed refs present — review for hidden or deleted refs" \
+        "$packed_refs_file" \
+        "Packed refs contain references that may not appear in the refs/ directory. This includes old branch references, deleted branches, and other refs that have been packed for efficiency. In a forensic context, packed refs can reveal branch activity that is not immediately visible." \
+        "LOW" \
+        --evidence "Total packed refs: $packed_count" \
+        --evidence "Branch refs: $packed_branches" \
+        --recommend "Review packed refs for deleted or old branch references" \
+        --recommend "Compare packed refs with active refs to identify removed branches" \
+        --recommend "Check for refs/notes/ or other non-branch refs in packed refs"
+    fi
+  else
+    log_value "Packed refs" "none"
+  fi
+
+  # ─── 7. Git LFS pointers ────────────────────────────────────────────────────
+  local lfs_pointers=0
+  if [[ -f "$git_dir/index" ]]; then
+    local lfs_entries
+    lfs_entries=$(git -C "$repo_root" ls-files --stage 2>/dev/null | grep -E '^[0-9]+ .*git-lfs' || true)
+    if [[ -n "$lfs_entries" ]]; then
+      lfs_pointers=$(echo "$lfs_entries" | wc -l)
+    fi
+  fi
+  # Also check working tree for LFS pointer files
+  if [[ "$reflog_present" == "0" ]]; then
+    local lfs_files
+    lfs_files=$(grep -r -l 'version https://git-lfs.github.com/spec/v1' "$repo_root" 2>/dev/null | head -5 || true)
+    if [[ -n "$lfs_files" ]]; then
+      lfs_pointers=$((lfs_pointers + $(echo "$lfs_files" | wc -l)))
+    fi
+  fi
+
+  log_value "Git LFS" "$lfs_pointers pointer(s)"
+
+  if (( lfs_pointers > 0 )); then
+    finding_detailed \
+      "INTERESTING" "$CATEGORY_HIDDEN_DATA" \
+      "Git LFS pointers present — large files may exist in LFS storage" \
+      "$repo_root" \
+      "Git Large File Storage (LFS) pointers were detected. LFS replaces large files with pointer files in the repository, storing the actual content in a separate LFS storage system. The pointer files reveal what large files were tracked and can be used to retrieve the actual files from LFS storage if accessible." \
+      "LOW" \
+        --evidence "LFS pointers: $lfs_pointers" \
+        --recommend "Check .lfsconfig for LFS server configuration" \
+        --recommend "Retrieve LFS objects if storage is accessible: git lfs fetch --all" \
+        --recommend "Review LFS-tracked files for sensitive large content"
+  fi
+
+  # ─── 8. Alternate object stores ─────────────────────────────────────────────
+  local alternates_file="$git_dir/objects/info/alternates"
+  if [[ -f "$alternates_file" ]]; then
+    local alt_lines
+    alt_lines=$(cat "$alternates_file" 2>/dev/null || true)
+    local alt_count
+    alt_count=$(echo "$alt_lines" | grep -c . || echo 0)
+
+    log_value "Alternate object stores" "$alt_count configured"
+
+    if (( alt_count > 0 )); then
+      finding_detailed \
+        "INTERESTING" "$CATEGORY_RECONNAISSANCE" \
+        "Alternate object stores configured — check external object sources" \
+        "$alternates_file" \
+        "Alternate object stores allow this repository to access git objects from external sources. This can be used legitimately for shared repositories or build systems, but may also be used to hide objects outside the main repository's object directory, complicating forensic analysis." \
+        "LOW" \
+        --evidence "Alternate paths: $(echo "$alt_lines" | tr '\n' ', ')" \
+        --recommend "Verify each alternate path is a legitimate object store" \
+        --recommend "Check alternate stores for objects not in the main repository" \
+        --recommend "Investigate why alternates are configured in this repository"
+    fi
+  else
+    log_value "Alternate object stores" "none"
+  fi
 }
 
 # ─── 1. Detect Git repository ────────────────────────────────────────────────
