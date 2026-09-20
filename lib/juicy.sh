@@ -192,6 +192,81 @@ _juicy_scatter_detect() {
 }
 
 # Base64-encoded flag hits found in the current artifact (shared with juicy_scan).
+# ─── Try Reassemble: Partial Pattern Recovery ─────────────────────────────────
+# When a flag/credential fragment is found but the complementary part is outside
+# the scatter window, this function searches nearby lines to recover the full
+# pattern. Handles cases like: flag{ ... [many lines] ... } where the open and
+# close are too far apart for the fixed window.
+_juicy_try_reassemble() {
+  local f="$1" module="$2" cache="$3"
+  _juicy_is_text_file "$f" || return 0
+  local cap=3
+  local -A seen_keys=()
+  local -a lines=()
+  local total=0
+  while IFS= read -r line; do
+    lines+=("$line")
+    (( total++ ))
+  done < "$f"
+  (( total == 0 )) && return 0
+  local -a open_parts=() open_lines=()
+  local -a close_parts=() close_lines=()
+  for i in "${!lines[@]}"; do
+    local line="${lines[$i]}"
+    local ln=$(( i + 1 ))
+    if [[ "$line" =~ flag\{[^}]*$ ]]; then
+      open_parts+=("$line")
+      open_lines+=("$ln")
+    elif [[ "$line" =~ \} ]]; then
+      close_parts+=("$line")
+      close_lines+=("$ln")
+    fi
+  done
+  local pair_count=0
+  for oi in "${!open_parts[@]}"; do
+    (( pair_count >= cap )) && break
+    local open_line="${open_parts[$oi]}"
+    local open_ln="${open_lines[$oi]}"
+    for ci in "${!close_parts[@]}"; do
+      (( pair_count >= cap )) && break
+      local close_line="${close_parts[$ci]}"
+      local close_ln="${close_lines[$ci]}"
+      (( close_ln <= open_ln )) && continue
+      local distance=$(( close_ln - open_ln ))
+      (( distance > 100 )) && continue
+      local joined=""
+      for l in $(seq "$open_ln" "$close_ln"); do
+        joined+="${lines[$(( l - 1 ))]} "
+      done
+      local stripped=$(printf '%s' "$joined" | tr -d '[:space:]')
+      local hit=""
+      if [[ "$stripped" =~ (flag|ctf|h4g|pwn|thm|htb|chtb|umh4g)\{[^}]+\} ]]; then
+        hit="${BASH_REMATCH[0]}"
+      fi
+      if [[ -n "$hit" ]]; then
+        local match_key="${hit:0:120}"
+        if [[ -n "${seen_keys[$match_key]:-}" ]]; then
+          continue
+        fi
+        seen_keys[$match_key]=1
+        finding_detailed \
+          "HIGH" "HIDDEN_DATA" \
+          "Juicy strings: CTF flag (reassembled across distant lines)" \
+          "$f" \
+          "Flag fragment detected at line ${open_ln} (flag{) and line ${close_ln} (}). Reassembled from ${distance} lines apart — beyond the default ${JUICY_SCATTER_WINDOW:-5}-line scatter window." \
+          "MEDIUM" \
+          --evidence "Matched: ${hit:0:200}" \
+          --evidence "Open fragment (line ${open_ln}): ${open_line:0:120}" \
+          --evidence "Close fragment (line ${close_ln}): ${close_line:0:120}" \
+          --evidence "Reassembled content: ${joined:0:300}" \
+          --recommend "Extract lines ${open_ln}–${close_ln} from the artifact" \
+          --recommend "Review surrounding log entries for context" \
+          --recommend "Rotate the credential if live; submit the flag if CTF"
+        (( pair_count++ ))
+      fi
+    done
+  done
+}
 JUICE_B64_HITS=0
 
 # ─── Pattern Groups ─────────────────────────────────────────────────────────
@@ -1548,6 +1623,9 @@ juicy_scan() {
 
   # Scatter detection: reassemble consecutive lines to catch fragmented patterns
   _juicy_scatter_detect "$f" "$module" "$cache"
+  # Try reassemble: recover flags split across distant lines beyond scatter window
+  _juicy_try_reassemble "$f" "$module" "$cache"
+
 
   # Base64-encoded flags (e.g. EXIF License field holding an encoded flag)
   JUICE_B64_HITS=0
