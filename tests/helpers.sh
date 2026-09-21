@@ -25,7 +25,7 @@ assert_exit_code() {
 
 assert_contains() {
   local haystack="$1" needle="$2" test_name="$3"
-  if printf '%s' "$haystack" | grep -qF "$needle"; then
+  if [[ "$haystack" == *"$needle"* ]]; then
     printf '  %sPASS%s  %s\n' "$T_GREEN" "$T_RESET" "$test_name"
     PASS_COUNT=$((PASS_COUNT + 1))
   else
@@ -36,7 +36,7 @@ assert_contains() {
 
 assert_not_contains() {
   local haystack="$1" needle="$2" test_name="$3"
-  if printf '%s' "$haystack" | grep -qF "$needle"; then
+  if [[ "$haystack" == *"$needle"* ]]; then
     printf '  %sFAIL%s  %s (output unexpectedly contains: %s)\n' "$T_RED" "$T_RESET" "$test_name" "$needle"
     FAIL_COUNT=$((FAIL_COUNT + 1))
   else

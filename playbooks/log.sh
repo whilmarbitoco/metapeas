@@ -381,6 +381,11 @@ _logs_deep() {
   # ─── Timeline gap / tampering detection ────────────────────────────────────
   _logs_check_timeline "$f" "$work" "$fmt"
 
+  # ─── Serious detection engine (encoded/obfuscated/fragmented content) ─────
+  if declare -F sde_analyze >/dev/null 2>&1; then
+    sde_analyze "$f" "logs"
+  fi
+
   # ─── Windows Event XML structured parsing ──────────────────────────────────
   _logs_parse_windows_xml "$f" "$work" "$fmt"
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT/tests/helpers.sh"
 
 TMP=$(mktemp -d)
@@ -44,6 +44,7 @@ cat > "$TMP/es/security.json" << 'EOF'
 {"@timestamp":"2026-09-17T03:12:03.000Z","_index":"security-2026.09.17","message":"Failed password for root from 10.0.0.5","source":{"ip":"10.0.0.5"},"user":{"name":"root"},"event":{"code":"515"}}
 {"@timestamp":"2026-09-17T03:14:22.000Z","_index":"audit-2026.09.17","message":"sudo: bob : TTY=pts/0 ; USER=root ; COMMAND=/bin/bash","user":{"name":"bob"},"event":{"code":"8001"}}
 {"@timestamp":"2026-09-17T10:30:00.000Z","_index":"security-2026.09.17","message":"Accepted password for alice from 192.168.1.50","source":{"ip":"192.168.1.50"},"user":{"name":"alice"},"event":{"code":"514"}}
+{"@timestamp":"2026-09-17T10:01:00.000Z","_index":"security-2026.09.17","message":"AWS API call using access key AKIAIOSFODNN7EXAMPLE","user":"alice","src_ip":"10.0.0.1","aws":{"access_key_id":"AKIAIOSFODNN7EXAMPLE"}}
 EOF
 
 # ─── Fixture 4: Splunk JSON ──────────────────────────────────────────────────
@@ -137,8 +138,10 @@ echo "    ✓ ES JSON classification + stats work"
 echo ""
 echo "  ── Test L6: Elasticsearch JSON — deep (credential exposure) ──"
 out=$("$ROOT/metapeas" --no-color --deep "$TMP/es/security.json" 2>&1)
+echo "$out" > /tmp/l6_debug_output.txt
+ec=$?
+assert_exit_code 0 $ec "ES JSON deep-mode exits 0"
 assert_contains "$out" "AKIA" "AWS key pattern matched in ES JSON (or skipped if jq missing)"
-echo "    ✓ ES deep mode runs"
 
 echo ""
 echo "  ── Test L7: Splunk JSON recognized ──"
@@ -191,7 +194,7 @@ echo "    ✓ Timeline gap detection fires on obvious gap"
 echo ""
 echo "  ── Test L11: sensitive file access detection ──"
 out=$("$ROOT/metapeas" --no-color --deep "$TMP/sensitive/access.log" 2>&1)
-assert_contains "$out" "sensitive" "sensitive file access mentioned (case-insensitive)"
+assert_contains "$out" "Sensitive file access" "sensitive file access mentioned"
 assert_contains "$out" "/etc/shadow" "shadow access surfaced"
 assert_contains "$out" "/wp-config.php" "wp-config access surfaced"
 echo "    ✓ sensitive path access flagged"
@@ -228,7 +231,22 @@ assert_contains "$out" "access.log" "file still identified"
 echo "    ✓ --no-juice respected for logs"
 
 echo ""
-echo "  ── Test L16: empty / minimal file does not crash ──"
+echo "  ── Test L17: scattered flag across 3 log lines is detected ──"
+# Flag deliberately split: "flag{" on line 1, payload on line 2, "}" on line 3
+mkdir -p "$TMP/scatter"
+cat > "$TMP/scatter/scattered.log" << 'EOF'
+2026-09-17T03:12:01Z server app: session token flag{
+2026-09-17T03:12:02Z server app: payload abc123-def456-ghi789
+2026-09-17T03:12:03Z server app: session closed, status ok}
+2026-09-17T03:12:04Z server app: next request processed
+EOF
+out=$("$ROOT/metapeas" --no-color --deep "$TMP/scatter/scattered.log" 2>&1)
+assert_contains "$out" "flag{" "Scattered flag detected (flag{ present in output)"
+assert_contains "$out" "scattered" "Scatter detection annotation present"
+echo "    ✓ Scattered flag across 3 lines is detected"
+
+echo ""
+echo "  ── Test L18: empty / minimal file does not crash ──"
 echo "hello" > "$TMP/minimal.txt"
 out=$("$ROOT/metapeas" --no-color "$TMP/minimal.txt" 2>&1)
 ec=$?

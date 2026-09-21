@@ -73,7 +73,7 @@ _extension_type() {
     *.py|*.pl|*.rb|*.js)                                   echo "executable" ;;
     *.ps1|*.psm1|*.psd1|*.bat|*.cmd|*.vbs|*.vbe|*.js|*.wsf|*.hta) echo "executable" ;;
     *.evtx)                                                 echo "evtx" ;;
-    *.log|*.txt|*.audit|*.syslog|*.messages|*.json)         echo "log" ;;
+    *.log|*.txt|*.audit|*.syslog|*.messages|*.json|*.xml)         echo "log" ;;
     *)                                                      echo "unknown" ;;
   esac
 }
