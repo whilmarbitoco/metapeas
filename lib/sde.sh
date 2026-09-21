@@ -23,6 +23,136 @@ sde_init() {
   ttp_init
 }
 
+# ─── Behavioral sequence detection (log files) ───────────────────────────────
+sde_behavioral_detect() {
+  local f="$1" module="$2" cache="$3"
+
+  # Detect attack behavioral sequences in log files:
+  # 1. Brute force → successful login → suspicious command
+  # 2. Reconnaissance (scanning) → exploitation → data access
+  # 3. Credential dumping → lateral movement → exfiltration
+  # 4. Defense evasion (log clearing) → suspicious activity
+
+  local sequences=()
+
+  # Pattern 1: Auth failures followed by success
+  local fail_count succ_after_fail
+  fail_count=$(grep -ciE '(Failed password|authentication failure|Failed logon|Logon failure|failed login|Access denied|Invalid user)' "$f" 2>/dev/null || echo 0)
+  succ_after_fail=$(grep -ciE '(Accepted|successful logon|login successful|authentication successful|session opened)' "$f" 2>/dev/null || echo 0)
+  fail_count=${fail_count//[^0-9]/0}
+  succ_after_fail=${succ_after_fail//[^0-9]/0}
+
+  (( fail_count >= 3 && succ_after_fail >= 1 )) && {
+    sequences+=("Auth brute-force → successful login (${fail_count} failures, ${succ_after_fail} successes)")
+  }
+
+  # Pattern 2: Sudo usage anomalies
+  local sudo_count
+  sudo_count=$(grep -ciE '(sudo|SU-amin)' "$f" 2>/dev/null || echo 0)
+  sudo_count=${sudo_count//[^0-9]/0}
+  (( sudo_count >= 5 )) && {
+    sequences+=("Elevated sudo usage ($sudo_count sudo commands)")
+  }
+
+  # Pattern 3: Suspicious command execution
+  local suspicious_cmds
+  suspicious_cmds=$(grep -ciE '(curl|wget|nc|netcat|ncat|bash -i|python.*socket|perl.*socket|ruby.*socket|/dev/tcp|reverse.*shell|backdoor|webshell)' "$f" 2>/dev/null || echo 0)
+  suspicious_cmds=${suspicious_cmds//[^0-9]/0}
+  (( suspicious_cmds >= 1 )) && {
+    sequences+=("Suspicious command execution ($suspicious_cmds occurrences)")
+  }
+
+  # Pattern 4: File access to sensitive locations
+  local sensitive_access
+  sensitive_access=$(grep -ciE '/(etc/shadow|etc/passwd|etc/sudoers|home/[^/]+/.ssh/id_|/root/.ssh|windows/system32|boot\.ini|SAM|SECURITY|LSASS|registry|config\.php|wp-config\.php|\.env|\.aws|credentials|id_rsa|id_dsa|pkcs12|p12|jnks|keystore)' "$f" 2>/dev/null || echo 0)
+  sensitive_access=${sensitive_access//[^0-9]/0}
+  (( sensitive_access >= 1 )) && {
+    sequences+=("Sensitive file access ($sensitive_access occurrences)")
+  }
+
+  # Pattern 5: Network connections to suspicious destinations
+  local external_conns
+  external_conns=$(grep -cE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' "$f" 2>/dev/null || echo 0)
+  external_conns=${external_conns//[^0-9]/0}
+  (( external_conns >= 10 )) && {
+    sequences+=("Multiple network connections ($external_conns IP references)")
+  }
+
+  # Pattern 6: Service manipulation
+  local service_tamper
+  service_tamper=$(grep -ciE '(systemctl stop|systemctl disable|service.*stop|service.*disable|chkconfig.*off|update-rc|init.d.*stop|iptables.*-D|firewall.*disable|auditctl.*-D|ausearch.*delete|logrotate.*remove|rm.*log|>/dev/null|2>&1)' "$f" 2>/dev/null || echo 0)
+  service_tamper=${service_tamper//[^0-9]/0}
+  (( service_tamper >= 1 )) && {
+    sequences+=("Service/defense manipulation ($service_tamper occurrences)")
+  }
+
+  # Pattern 7: Log modification/clearing
+  local log_tamper
+  log_tamper=$(grep -ciE '(>/var/log/.*|truncate.*log|clear.*log|del.*log|rm.*log|logrotate.*remove|empty.*log|>.*auth.log|>.*syslog|>.*messages|>.*secure)' "$f" 2>/dev/null || echo 0)
+  log_tamper=${log_tamper//[^0-9]/0}
+  (( log_tamper >= 1 )) && {
+    sequences+=("Log tampering/clearing ($log_tamper occurrences)")
+  }
+
+  if (( ${#sequences[@]} >= 2 )); then
+    SDE_MATCHES=$((SDE_MATCHES + 1))
+    local seq_text=""
+    local i
+    for (( i = 0; i < ${#sequences[@]}; i++ )); do
+      seq_text="${seq_text}  ${sequences[$i]}\n"
+    done
+
+    finding_detailed \
+      "HIGH" "$CATEGORY_EXECUTION" \
+      "Multi-stage behavioral attack pattern detected in logs" \
+      "$f" \
+      "Analysis of $f revealed ${#sequences[@]} distinct behavioral indicators that together form a suspicious attack pattern. Individual indicators may be benign, but their co-occurrence raises the likelihood of malicious activity." \
+      "HIGH" \
+      --evidence "Behavioral indicators detected:" \
+      --evidence "$seq_text" \
+      --recommend "Investigate each behavioral indicator in context" \
+      --recommend "Correlate with timestamps to establish attack timeline" \
+      --recommend "Check if the sequence matches known attack patterns (MITRE ATT&CK)" \
+      --recommend "Look for lateral movement, persistence, or exfiltration following initial access"
+    local _seq _ttp
+    for _seq in "${sequences[@]}"; do
+      case "$_seq" in
+        *"Auth brute-force"*)        _ttp="T1110" ;;
+        *"Elevated sudo"*)           _ttp="T1078" ;;
+        *"Suspicious command exec"*) _ttp="T1059.004" ;;
+        *"Sensitive file access"*)   _ttp="T1552.001" ;;
+        *"Multiple network conn"*)   _ttp="T1046" ;;
+        *"Service/defense manip"*)   _ttp="T1562" ;;
+        *"Log tampering"*)           _ttp="T1070.001" ;;
+      esac
+      [[ -n "$_ttp" ]] && ttp_annotate "$LAST_FID" "$_ttp" 2>/dev/null
+    done
+  elif (( ${#sequences[@]} == 1 )); then
+    SDE_MATCHES=$((SDE_MATCHES + 1))
+    finding_detailed \
+      "MEDIUM" "$CATEGORY_EXECUTION" \
+      "Suspicious behavioral indicator in logs" \
+      "$f" \
+      "One notable behavioral indicator was detected: ${sequences[0]}. This may be benign in isolation but warrants review in the context of other findings." \
+      "MEDIUM" \
+      --evidence "Indicator: ${sequences[0]}" \
+      --recommend "Review in context of other findings" \
+      --recommend "Check timestamps and user context for the activity"
+    local _seq _ttp
+    _seq="${sequences[0]}"
+    case "$_seq" in
+      *"Auth brute-force"*)        _ttp="T1110" ;;
+      *"Elevated sudo"*)           _ttp="T1078" ;;
+      *"Suspicious command exec"*) _ttp="T1059.004" ;;
+      *"Sensitive file access"*)   _ttp="T1552.001" ;;
+      *"Multiple network conn"*)   _ttp="T1046" ;;
+      *"Service/defense manip"*)   _ttp="T1562" ;;
+      *"Log tampering"*)           _ttp="T1070.001" ;;
+    esac
+    [[ -n "$_ttp" ]] && ttp_annotate "$LAST_FID" "$_ttp" 2>/dev/null
+  fi
+}
+
 # ─── Main entry point ────────────────────────────────────────────────────────
 # sde_analyze <file> <module>: runs all serious detection passes on a file.
 # Emits findings via finding_detailed when sensitive material is detected.
@@ -569,109 +699,5 @@ sde_fragment_reassemble() {
   :
 }
 
-# ─── Behavioral sequence detection (log files) ───────────────────────────────
-sde_behavioral_detect() {
-  local f="$1" module="$2" cache="$3"
-
-  # Detect attack behavioral sequences in log files:
-  # 1. Brute force → successful login → suspicious command
-  # 2. Reconnaissance (scanning) → exploitation → data access
-  # 3. Credential dumping → lateral movement → exfiltration
-  # 4. Defense evasion (log clearing) → suspicious activity
-
-  local sequences=()
-
-  # Pattern 1: Auth failures followed by success
-  local fail_count succ_after_fail
-  fail_count=$(grep -ciE '(Failed password|authentication failure|Failed logon|Logon failure|failed login|Access denied|Invalid user)' "$f" 2>/dev/null || echo 0)
-  succ_after_fail=$(grep -ciE '(Accepted|successful logon|login successful|authentication successful|session opened)' "$f" 2>/dev/null || echo 0)
-  fail_count=${fail_count//[^0-9]/0}
-  succ_after_fail=${succ_after_fail//[^0-9]/0}
-
-  (( fail_count >= 3 && succ_after_fail >= 1 )) && {
-    sequences+=("Auth brute-force → successful login (${fail_count} failures, ${succ_after_fail} successes)")
-  fi
-
-  # Pattern 2: Sudo usage anomalies
-  local sudo_count
-  sudo_count=$(grep -ciE '(sudo|SU-amin)' "$f" 2>/dev/null || echo 0)
-  sudo_count=${sudo_count//[^0-9]/0}
-  (( sudo_count >= 5 )) && {
-    sequences+=("Elevated sudo usage ($sudo_count sudo commands)")
-  }
-
-  # Pattern 3: Suspicious command execution
-  local suspicious_cmds
-  suspicious_cmds=$(grep -ciE '(curl|wget|nc|netcat|ncat|bash -i|python.*socket|perl.*socket|ruby.*socket|/dev/tcp|reverse.*shell|backdoor|webshell)' "$f" 2>/dev/null || echo 0)
-  suspicious_cmds=${suspicious_cmds//[^0-9]/0}
-  (( suspicious_cmds >= 1 )) && {
-    sequences+=("Suspicious command execution ($suspicious_cmds occurrences)")
-  }
-
-  # Pattern 4: File access to sensitive locations
-  local sensitive_access
-  sensitive_access=$(grep -ciE '/(etc/shadow|etc/passwd|etc/sudoers|home/[^/]+/.ssh/id_|/root/.ssh|windows/system32|boot\.ini|SAM|SECURITY|LSASS|registry|config\.php|wp-config\.php|\.env|\.aws|credentials|id_rsa|id_dsa|pkcs12|p12|jnks|keystore)' "$f" 2>/dev/null || echo 0)
-  sensitive_access=${sensitive_access//[^0-9]/0}
-  (( sensitive_access >= 1 )) && {
-    sequences+=("Sensitive file access ($sensitive_access occurrences)")
-  }
-
-  # Pattern 5: Network connections to suspicious destinations
-  local external_conns
-  external_conns=$(grep -cE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' "$f" 2>/dev/null || echo 0)
-  external_conns=${external_conns//[^0-9]/0}
-  (( external_conns >= 10 )) && {
-    sequences+=("Multiple network connections ($external_conns IP references)")
-  }
-
-  # Pattern 6: Service manipulation
-  local service_tamper
-  service_tamper=$(grep -ciE '(systemctl stop|systemctl disable|service.*stop|service.*disable|chkconfig.*off|update-rc|init.d.*stop|iptables.*-D|firewall.*disable|auditctl.*-D|ausearch.*delete|logrotate.*remove|rm.*log|>/dev/null|2>&1)' "$f" 2>/dev/null || echo 0)
-  service_tamper=${service_tamper//[^0-9]/0}
-  (( service_tamper >= 1 )) && {
-    sequences+=("Service/defense manipulation ($service_tamper occurrences)")
-  }
-
-  # Pattern 7: Log modification/clearing
-  local log_tamper
-  log_tamper=$(grep -ciE '(>/var/log/.*|truncate.*log|clear.*log|del.*log|rm.*log|logrotate.*remove|empty.*log|>.*auth.log|>.*syslog|>.*messages|>.*secure)' "$f" 2>/dev/null || echo 0)
-  log_tamper=${log_tamper//[^0-9]/0}
-  (( log_tamper >= 1 )) && {
-    sequences+=("Log tampering/clearing ($log_tamper occurrences)")
-  }
-
-  if (( ${#sequences[@]} >= 2 )); then
-    SDE_MATCHES=$((SDE_MATCHES + 1))
-    local seq_text=""
-    local i
-    for (( i = 0; i < ${#sequences[@]}; i++ )); do
-      seq_text="${seq_text}  ${sequences[$i]}\n"
-    done
-
-    finding_detailed \
-      "HIGH" "$CATEGORY_EXECUTION" \
-      "Multi-stage behavioral attack pattern detected in logs" \
-      "$f" \
-      "Analysis of $f revealed ${#sequences[@]} distinct behavioral indicators that together form a suspicious attack pattern. Individual indicators may be benign, but their co-occurrence raises the likelihood of malicious activity." \
-      "HIGH" \
-      --evidence "Behavioral indicators detected:" \
-      --evidence "$seq_text" \
-      --recommend "Investigate each behavioral indicator in context" \
-      --recommend "Correlate with timestamps to establish attack timeline" \
-      --recommend "Check if the sequence matches known attack patterns (MITRE ATT&CK)" \
-      --recommend "Look for lateral movement, persistence, or exfiltration following initial access"
-  elif (( ${#sequences[@]} == 1 )); then
-    SDE_MATCHES=$((SDE_MATCHES + 1))
-    finding_detailed \
-      "MEDIUM" "$CATEGORY_EXECUTION" \
-      "Suspicious behavioral indicator in logs" \
-      "$f" \
-      "One notable behavioral indicator was detected: ${sequences[0]}. This may be benign in isolation but warrants review in the context of other findings." \
-      "MEDIUM" \
-      --evidence "Indicator: ${sequences[0]}" \
-      --recommend "Review in context of other findings" \
-      --recommend "Check timestamps and user context for the activity"
-  fi
-}
 
 

@@ -16,6 +16,7 @@ source "$ROOT/lib/detect.sh"
 source "$ROOT/lib/juicy.sh"
 source "$ROOT/lib/mactimeline.sh"
 source "$ROOT/lib/anomaly.sh"
+source "$ROOT/lib/sde.sh"
 
 # ─── Usage ──────────────────────────────────────────────────────────────────
 usage() {
@@ -67,6 +68,7 @@ OUT=""
 NO_COLOR="${NO_COLOR:-0}"
 JUICY_SCAN=1
 JUICE_MAX_MB=512
+SDE_SCAN=1
 MACMODE=0
 GIT=0
 DOCTOR=0
@@ -86,6 +88,7 @@ while (($#)); do
     --max-files)   MAX_FILES="${2:-}"; shift 2 ;;
     --no-recurse)  RECURSE=0; shift ;;
     --no-juice)    JUICY_SCAN=0; shift ;;
+    --no-sde)      SDE_SCAN=0; shift ;;
     --juice-max-mb) JUICE_MAX_MB="${2:-}"; [[ -n "$JUICE_MAX_MB" ]] || die "--juice-max-mb requires a value"; shift 2 ;;
     --no-color)    NO_COLOR=1; export NO_COLOR=1; shift ;;
     --mactime)     MACMODE=1; shift ;;
@@ -142,6 +145,7 @@ timeline_init
 rules_init
 correlate_init
 anomaly_init
+sde_init
 
 # ─── Banner ─────────────────────────────────────────────────────────────────
 banner "$VERSION"
@@ -235,6 +239,11 @@ fi
 # ─── Output Tool Versions (lazily probed during analysis) ──────────────────
 if ! (( JSON )); then
   report_tool_versions
+fi
+
+# ─── Output TTP Mapping Summary ───────────────────────────────────────────────
+if ! (( JSON )); then
+  ttp_summary
 fi
 
 finish_runtime "$JSON"

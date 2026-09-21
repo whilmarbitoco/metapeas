@@ -100,6 +100,7 @@ _juicy_scatter_detect() {
             --recommend "Reassemble surrounding log entries to recover the full secret/flag" \
             --recommend "Check neighboring entries for additional fragments" \
             --recommend "Rotate the credential if live; submit the flag if CTF"
+          ttp_annotate "$LAST_FID" "$(ttp_of_group "$group" 2>/dev/null)" 2>/dev/null
           (( cap-- > 0 )) || break 2
         done
         # Slide: drop the oldest line
@@ -140,6 +141,9 @@ _juicy_scatter_detect() {
           --recommend "Reassemble surrounding log entries to recover the full secret/flag" \
           --recommend "Check neighboring entries for additional fragments" \
           --recommend "Rotate the credential if live; submit the flag if CTF"
+        local _ttp
+        _ttp=$(ttp_of_group "$group" 2>/dev/null)
+        [[ -n "$_ttp" ]] && ttp_annotate "$LAST_FID" "$_ttp" 2>/dev/null
         (( cap-- > 0 )) && break
       done
     fi
@@ -185,6 +189,9 @@ _juicy_scatter_detect() {
           --evidence "Window: ${#window_lines[@]} strings" \
           --recommend "Carve the surrounding byte range from the original artifact" \
           --recommend "Verify whether the recovered secret is live"
+      local _ttp
+      _ttp=$(ttp_of_group "$group" 2>/dev/null)
+      [[ -n "$_ttp" ]] && ttp_annotate "$LAST_FID" "$_ttp" 2>/dev/null
       done
     done
   fi
@@ -576,6 +583,9 @@ _juicy_emit() {
     --recommend "$rec1" \
     --recommend "Search the case for related artifacts or lateral usage of the same string" \
     --recommend "Extract surrounding bytes and verify against original evidence"
+  local _ttp
+  _ttp=$(ttp_of_group "$group" 2>/dev/null)
+  [[ -n "$_ttp" ]] && ttp_annotate "$LAST_FID" "$_ttp" 2>/dev/null
 }
 
 _juicy_filename_finding() {
@@ -839,6 +849,9 @@ _juicy_deep_match() {
       --recommend "Reassemble the full scattered content from the original artifact" \
       --recommend "Check all lines between the first and last fragment for additional context" \
       --recommend "Rotate the credential if live; submit the flag if CTF"
+    local _ttp
+    _ttp=$(ttp_of_group "$group" 2>/dev/null)
+    [[ -n "$_ttp" ]] && ttp_annotate "$LAST_FID" "$_ttp" 2>/dev/null
 
     return 0
   done
@@ -898,6 +911,9 @@ _juicy_ws_strip_scan() {
       --recommend "Review the original artifact for the whitespace-obfuscated content" \
       --recommend "Check for additional whitespace-obfuscated strings" \
       --recommend "Rotate the credential if live; submit the flag if CTF"
+    local _ttp
+    _ttp=$(ttp_of_group "$group" 2>/dev/null)
+    [[ -n "$_ttp" ]] && ttp_annotate "$LAST_FID" "$_ttp" 2>/dev/null
 
     return 0
   done
@@ -953,6 +969,9 @@ _juicy_ctrl_strip_scan() {
       --recommend "Review the original artifact binary for the control-char-obfuscated content" \
       --recommend "Use a hex editor to locate the obfuscated string" \
       --recommend "Rotate the credential if live; submit the flag if CTF"
+    local _ttp
+    _ttp=$(ttp_of_group "$group" 2>/dev/null)
+    [[ -n "$_ttp" ]] && ttp_annotate "$LAST_FID" "$_ttp" 2>/dev/null
 
     return 0
   done

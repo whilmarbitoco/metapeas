@@ -168,6 +168,7 @@ finding_detailed() {
     "finding" "FINDING" "$sev: $title" "$fid"
 
   echo "$fid"
+  LAST_FID="$fid"
 }
 
 # ─── Finding Enrichment (LinPEAS-style what/where/why) ──────────────────────
