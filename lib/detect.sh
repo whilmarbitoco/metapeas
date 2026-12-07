@@ -304,6 +304,56 @@ _playbook_dispatch() {
   fi
 }
 
+# ─── Budgeted Playbook Dispatch ─────────────────────────────────────────────
+# Playbook functions share shell globals (including associative arrays such as
+# JUICY_GROUP_RE), so they must run in-process. A background subshell keeps
+# that state while coreutils `timeout` enforces the wall-clock budget: the
+# child reports its status through a FIFO and a timed `cat` unblocks only if it
+# finishes in time. Findings are file-backed under TMPROOT, so any emitted
+# before the deadline survives; in-memory counters are resynced from disk.
+# Returns 124 when the budget is exhausted, otherwise the playbook status.
+_analyze_dispatch_budgeted() {
+  local f="$1" type="$2" desc="$3"
+  local budget="${PER_ARTIFACT_TIMEOUT_S:-0}"
+
+  if ! [[ "$budget" =~ ^[1-9][0-9]*$ ]] || ! cmd_exists timeout; then
+    _playbook_dispatch "$f" "$type" "$desc"
+    return $?
+  fi
+
+  local fifo="$TMPROOT/.budget.$$.$RANDOM"
+  if ! mkfifo "$fifo" 2>/dev/null; then
+    _playbook_dispatch "$f" "$type" "$desc"
+    return $?
+  fi
+
+  # Reserve unique finding ids across the subshell boundary.
+  declare -F finding_recount >/dev/null 2>&1 && finding_recount
+
+  ( _playbook_dispatch "$f" "$type" "$desc"; printf '%s %s\n' "$?" "$ARTIFACTS" > "$fifo" ) &
+  local child=$!
+
+  local status rc_str art_str trc
+  status=$(timeout "$budget" cat "$fifo" 2>/dev/null)
+  trc=$?
+  rm -f "$fifo"
+
+  if (( trc == 124 )); then
+    kill -TERM "$child" 2>/dev/null || true
+    wait "$child" 2>/dev/null || true
+    declare -F finding_recount >/dev/null 2>&1 && finding_recount
+    return 124
+  fi
+
+  wait "$child" 2>/dev/null || true
+  read -r rc_str art_str <<< "$status"
+  if [[ "${art_str:-}" =~ ^[0-9]+$ ]] && (( art_str > ARTIFACTS )); then
+    ARTIFACTS=$art_str
+  fi
+  declare -F finding_recount >/dev/null 2>&1 && finding_recount
+  return "${rc_str:-0}"
+}
+
 # ─── Recursive Analysis Entry ───────────────────────────────────────────────
 analyze_one() {
   local f="$1"
@@ -321,7 +371,21 @@ analyze_one() {
   ARTIFACTS=$((ARTIFACTS + 1))
   log "${DIM}[+] Recursive artifact: $(basename "$f") [$type]${RESET}"
 
-  _playbook_dispatch "$f" "$type" "$(identify_file "$f")"
+  local rc=0
+  _analyze_dispatch_budgeted "$f" "$type" "$(identify_file "$f")" || rc=$?
+  if (( rc == 124 )); then
+    finding_detailed \
+      "INTERESTING" \
+      "$CATEGORY_IMPACT" \
+      "Artifact analysis budget exhausted" \
+      "$f" \
+      "Per-artifact analysis exceeded the configured wall-clock budget. Remaining checks for this artifact were stopped and analysis continued with the other targets." \
+      "MEDIUM" \
+      --evidence "Artifact: $f" \
+      --evidence "Budget seconds: ${PER_ARTIFACT_TIMEOUT_S}" \
+      --recommend "Re-run this artifact alone with a larger --artifact-timeout for deeper analysis" \
+      --recommend "Extract and analyze suspicious members individually"
+  fi
 }
 
 # ─── Unknown Artifact ──────────────────────────────────────────────────────

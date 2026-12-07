@@ -753,7 +753,10 @@ playbook_archive() {
   if (( RECURSE )); then
     local extract_dir="$work/extracted"
     info "Extracting and recursing into archive contents..."
+    # Recursive enumeration lives in lib/recurse.sh; it prunes embedded .git
+    # trees. Report the skipped path count here so archive runs surface it.
     extract_and_recurse "$f" "$extract_dir" 0
+    _recurse_report_git_prune "$extract_dir"
   else
     log_dim "  Recursion disabled — skipping extraction"
   fi

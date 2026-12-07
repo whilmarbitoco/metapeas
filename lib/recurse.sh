@@ -324,8 +324,12 @@ extract_and_recurse() {
     info "Extracted $extracted artifact(s) from $(basename "$archive")"
 
     local next_depth=$((depth + 1))
+    local budget_skipped=0
 
-    # Process extracted files
+    # Process extracted files. Embedded .git trees are pruned: they are
+    # repository internals, not recursive payloads, and analyzing thousands of
+    # loose objects dwarfs the rest of the scan. The dedicated --git playbook
+    # remains the way to inspect them.
     while IFS= read -r -d '' f; do
       local bytes
       bytes=$(size_bytes "$f")
@@ -341,6 +345,11 @@ extract_and_recurse() {
         continue
       fi
 
+      if (( ARTIFACTS >= MAX_FILES )); then
+        budget_skipped=$((budget_skipped + 1))
+        continue
+      fi
+
       # Track extraction provenance
       _record_extraction_provenance "$archive" "$f"
 
@@ -348,9 +357,37 @@ extract_and_recurse() {
       CURRENT_DEPTH="$next_depth"
       analyze_one "$f"
       CURRENT_DEPTH="$depth"
-    done < <(find "$out" -type f -print0 2>/dev/null)
+    done < <(find "$out" \( -type d -name .git -prune \) -o -type f -print0 2>/dev/null)
+
+    if (( budget_skipped > 0 )); then
+      warn "File-count budget exhausted: $budget_skipped artifact(s) skipped (max-files=$MAX_FILES)"
+      finding_detailed \
+        "INTERESTING" \
+        "$CATEGORY_IMPACT" \
+        "File-count budget exhausted" \
+        "$archive" \
+        "Recursive analysis reached the configured max-files limit. Remaining extracted artifacts were not analyzed, so coverage for this archive is incomplete." \
+        "MEDIUM" \
+        --evidence "Artifacts skipped: $budget_skipped" \
+        --evidence "Max files: $MAX_FILES" \
+        --recommend "Increase --max-files or analyze the extracted files individually"
+    fi
+
     _persist_extracted "$out" "archive-$(basename "$archive" | sed 's/[^A-Za-z0-9._-]/_/g')"
   fi
+}
+
+# ─── Embedded .git Prune Reporting ─────────────────────────────────────────
+# Print the count of paths under embedded .git trees when any were skipped.
+# The recursive walk itself prunes them; this surfaces the cost avoidance.
+_recurse_report_git_prune() {
+  local root="$1" count
+  [[ -d "$root" ]] || return 0
+  count=$(find "$root" -path '*/.git/*' -type f 2>/dev/null | wc -l | tr -d ' ')
+  if [[ "$count" =~ ^[0-9]+$ ]] && (( count > 0 )); then
+    info "Pruned embedded .git tree(s): $count paths skipped (use --git to analyze)"
+  fi
+  return 0
 }
 
 # ─── Extraction Provenance Tracking ────────────────────────────────────────

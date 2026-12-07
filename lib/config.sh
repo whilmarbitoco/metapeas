@@ -100,6 +100,7 @@ config_load() {
           max_depth)      if [[ "$val" =~ ^[0-9]+$ ]]; then CONFIG_MAX_DEPTH="$val"; fi ;;
           max_size_mb)    if [[ "$val" =~ ^[0-9]+$ ]]; then CONFIG_MAX_SIZE_MB="$val"; fi ;;
           max_files)      if [[ "$val" =~ ^[0-9]+$ ]]; then CONFIG_MAX_FILES="$val"; fi ;;
+          per_artifact_timeout_s) if [[ "$val" =~ ^[1-9][0-9]*$ ]]; then CONFIG_PER_ARTIFACT_TIMEOUT_S="$val"; fi ;;
           juice_max_mb)   if [[ "$val" =~ ^[0-9]+$ ]]; then CONFIG_JUICE_MAX_MB="$val"; fi ;;
           recurse)        _config_bool "$val" CONFIG_RECURSE ;;
           juicy)          _config_bool "$val" CONFIG_JUICY ;;
@@ -185,6 +186,7 @@ config_print() {
   printf 'scan.max_depth=%s\n' "${MAX_DEPTH:-4}"
   printf 'scan.max_size_mb=%s\n' "${MAX_SIZE_MB:-100}"
   printf 'scan.max_files=%s\n' "${MAX_FILES:-200}"
+  printf 'scan.per_artifact_timeout_s=%s\n' "${PER_ARTIFACT_TIMEOUT_S:-${CONFIG_PER_ARTIFACT_TIMEOUT_S:-120}}"
   printf 'scan.juice_max_mb=%s\n' "${JUICE_MAX_MB:-512}"
   printf 'scan.recurse=%s\n' "$(_config_bool_word "${RECURSE:-1}")"
   printf 'scan.juicy=%s\n' "$(_config_bool_word "${JUICY_SCAN:-1}")"

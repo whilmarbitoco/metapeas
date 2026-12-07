@@ -42,6 +42,7 @@ Options:
   --max-depth N       Recursive analysis depth (default: 4)
   --max-size MB       Max extracted file size (default: 100)
   --max-files N       Max recursively analyzed artifacts (default: 200)
+  --artifact-timeout S  Per-artifact analysis budget in seconds (default: 120)
   --no-recurse        Disable recursive analysis
   --no-juice          Disable juicy string/flag/credential pattern scan
   --juice-max-mb N    Max bytes scanned for juicy patterns per artifact (default 512)
@@ -88,6 +89,7 @@ RECURSE="${CONFIG_RECURSE:-1}"
 MAX_DEPTH="${CONFIG_MAX_DEPTH:-4}"
 MAX_SIZE_MB="${CONFIG_MAX_SIZE_MB:-100}"
 MAX_FILES="${CONFIG_MAX_FILES:-200}"
+PER_ARTIFACT_TIMEOUT_S="${CONFIG_PER_ARTIFACT_TIMEOUT_S:-120}"
 OUT=""
 if (( NO_COLOR_FROM_ENV )); then
   : # respect existing environment
@@ -121,6 +123,8 @@ while (($#)); do
     --max-depth)   MAX_DEPTH="${2:-}"; shift 2 ;;
     --max-size)    MAX_SIZE_MB="${2:-}"; shift 2 ;;
     --max-files)   MAX_FILES="${2:-}"; shift 2 ;;
+    --artifact-timeout) PER_ARTIFACT_TIMEOUT_S="${2:-}"; [[ -n "$PER_ARTIFACT_TIMEOUT_S" ]] || die "--artifact-timeout requires a value"; shift 2 ;;
+    --artifact-timeout=*) PER_ARTIFACT_TIMEOUT_S="${1#--artifact-timeout=}"; [[ -n "$PER_ARTIFACT_TIMEOUT_S" ]] || die "--artifact-timeout requires a value"; shift ;;
     --no-recurse)  RECURSE=0; shift ;;
     --no-juice)    JUICY_SCAN=0; shift ;;
     --no-sde)      SDE_SCAN=0; shift ;;
@@ -163,6 +167,7 @@ fi
 [[ "$MAX_SIZE_MB" =~ ^[0-9]+$ ]] || die "max-size must be numeric"
 [[ "$JUICE_MAX_MB" =~ ^[0-9]+$ ]] || die "juice-max-mb must be numeric"
 [[ "$MAX_FILES" =~ ^[0-9]+$ ]] || die "max-files must be numeric"
+[[ "$PER_ARTIFACT_TIMEOUT_S" =~ ^[1-9][0-9]*$ ]] || die "artifact-timeout must be a positive integer"
 
 # ─── Doctor mode (intercepts before analysis) ───────────────────────────────
 if (( DOCTOR )); then
@@ -233,6 +238,7 @@ for target in "${TARGETS[@]}"; do
 done
 
 # ─── Deduplicate Findings ──────────────────────────────────────────────────
+finding_recount
 finding_deduplicate
 
 # ─── Build Correlation Chains ───────────────────────────────────────────────

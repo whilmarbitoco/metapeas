@@ -409,6 +409,45 @@ _finding_output_terminal() {
 # ─── Finding Helpers ────────────────────────────────────────────────────────
 rec() { printf '→ %s' "$*"; }
 
+# ─── Counter Reconciliation ────────────────────────────────────────────────
+# Recompute running totals and the next finding id from the file-backed store.
+# Budgeted analysis runs playbooks in a subshell: findings persist as files but
+# in-memory counters do not cross the process boundary, so resync from disk.
+finding_recount() {
+  local fpath sev fid maxid=0
+  FINDINGS=0
+  HIGH=0
+  POTENTIAL=0
+  INTERESTING=0
+  NORMAL=0
+
+  for fpath in "$TMPROOT/findings_store"/*.finding; do
+    [[ -f "$fpath" ]] || continue
+    FINDINGS=$((FINDINGS + 1))
+
+    sev=""
+    while IFS='=' read -r key val; do
+      [[ "$key" == "SEVERITY" ]] && { sev="$val"; break; }
+    done < "$fpath"
+    case "$sev" in
+      HIGH)        HIGH=$((HIGH + 1)) ;;
+      POTENTIAL)   POTENTIAL=$((POTENTIAL + 1)) ;;
+      INTERESTING) INTERESTING=$((INTERESTING + 1)) ;;
+      NORMAL)      NORMAL=$((NORMAL + 1)) ;;
+    esac
+
+    fid="${fpath##*/}"
+    fid="${fid%.finding}"
+    fid="${fid#F}"
+    if [[ "$fid" =~ ^[0-9]+$ ]]; then
+      fid=$((10#$fid))
+      (( fid > maxid )) && maxid=$fid
+    fi
+  done
+
+  FINDING_COUNTER=$maxid
+}
+
 # ─── Deduplication ──────────────────────────────────────────────────────────
 finding_deduplicate() {
   local dedup_file="$TMPROOT/findings_store/.dedup_keys"
