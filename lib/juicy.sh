@@ -1628,6 +1628,116 @@ _juicy_decode_pass() {
   return 0
 }
 
+# ─── Recursive Decode Engine ────────────────────────────────────────────────
+# Delegates to the stdlib-only Python core (metapeas_core/decode.py) when it is
+# available. The module extracts base64 (including long/unpadded tokens) and
+# hex candidates from the artifact's ASCII and UTF-16LE views, decodes them
+# recursively to depth 3, and emits JSONL hits. This wrapper turns those hits
+# into findings, deduped through _juice_seen. Missing python/module is silent so
+# the existing passes still run.
+_juicy_decode_engine() {
+  local f="$1" module="$2" cache="$3"
+  local root="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)}"
+  local engine="$root/metapeas_core/decode.py"
+  command -v python3 >/dev/null 2>&1 || return 0
+  [[ -f "$engine" ]] || return 0
+  [[ -f "$f" ]] || return 0
+
+  local tsv
+  tsv=$(python3 "$engine" "$f" 2>/dev/null | python3 -c '
+import sys, json
+
+def clean(value):
+    return str(value).replace("\t", " ").replace("\n", " ").replace("\r", " ")
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        rec = json.loads(line)
+    except Exception:
+        continue
+    if "kind" not in rec:
+        continue
+    try:
+        depth = int(rec.get("depth", 0))
+    except Exception:
+        depth = 0
+    enc = clean(rec.get("encoding", "") or "")
+    kind = clean(rec.get("kind", "") or "")
+    value = clean(rec.get("value", "") or "")
+    head = clean(rec.get("decoded_head", "") or "")
+    off = rec.get("source_offset", "")
+    if off is None:
+        off = ""
+    print("\t".join([str(depth), enc, kind, value, head, str(off)]))
+' 2>/dev/null) || return 0
+  [[ -n "$tsv" ]] || return 0
+
+  local depth enc kind value head off
+  local count=0
+  while IFS=$'\t' read -r depth enc kind value head off; do
+    [[ -n "$kind" ]] || continue
+    (( count >= 25 )) && break
+
+    case "$kind" in
+      flag)
+        _juice_seen "decode:${kind}:${value}" engine || continue
+        finding_detailed \
+          "HIGH" "$CATEGORY_HIDDEN_DATA" \
+          "Decoded flag (recursive decode engine)" \
+          "$f" \
+          "A recursive decode of the artifact's encoded content (module: ${module}) recovered a flag-shaped token, indicating deliberately obfuscated hidden data." \
+          "HIGH" \
+          --evidence "Encoding: ${enc} (depth ${depth})" \
+          --evidence "Matched value: ${value}" \
+          --evidence "Decoded layer: ${head:0:300}" \
+          --recommend "Validate the recovered flag and record the encoding chain and depth" \
+          --recommend "Scan adjacent layers and artifacts for related encoded material"
+        ;;
+      ps_marker)
+        if (( depth >= 1 )) || [[ "$value" == *"-EncodedCommand"* ]] || [[ "$value" == *"FromBase64String"* ]]; then
+          _juice_seen "decode:${kind}:${value}" engine || continue
+          finding_detailed \
+            "HIGH" "$CATEGORY_EXECUTION" \
+            "Encoded PowerShell payload decoded" \
+            "$f" \
+            "An encoded layer in the artifact decodes to PowerShell execution content, consistent with fileless or scripted payload delivery." \
+            "HIGH" \
+            --evidence "Encoding: ${enc} (depth ${depth})" \
+            --evidence "Matched value: ${value}" \
+            --evidence "Decoded layer: ${head:0:300}" \
+            --recommend "Recover the full decoded script and trace its C2 endpoints" \
+            --recommend "Hunt for the same encoded command line in process and event logs"
+        else
+          continue
+        fi
+        ;;
+      url|key_material)
+        (( depth >= 1 )) || continue
+        _juice_seen "decode:${kind}:${value}" engine || continue
+        finding_detailed \
+          "POTENTIAL" "$CATEGORY_HIDDEN_DATA" \
+          "Decoded layer contains URL/key material" \
+          "$f" \
+          "A decoded layer exposes network or key material hidden behind encoding, which may indicate staging or command-and-control configuration." \
+          "MEDIUM" \
+          --evidence "Encoding: ${enc} (depth ${depth})" \
+          --evidence "Matched value: ${value}" \
+          --evidence "Decoded layer: ${head:0:300}" \
+          --recommend "Validate whether the URL/key is live and associated with the incident" \
+          --recommend "Correlate the decoded layer with network and credential findings"
+        ;;
+      *)
+        continue
+        ;;
+    esac
+    count=$((count + 1))
+  done <<< "$tsv"
+  return 0
+}
+
 # ─── Engine Entry Point ─────────────────────────────────────────────────────
 # One-shot dedup shared across analyze_one subprocesses (a flag embedded in
 # 140 near-identical exporter blobs is reported exactly once). File-backed via
@@ -1711,6 +1821,10 @@ juicy_scan() {
   # Base64-encoded flags (e.g. EXIF License field holding an encoded flag)
   JUICE_B64_HITS=0
   _juicy_base64_flags "$f" "$module" "$cache"
+
+  # Recursive decode engine (Python core) — long/unpadded b64, UTF-16LE -enc,
+  # hex, nested layers, URL/key/PS markers. Silent when Python is absent.
+  _juicy_decode_engine "$f" "$module" "$cache"
 
   # ROT13-obfuscated brace-shaped flags (cvpbPGS{...} → picoCTF{...})
   _JUICE_ROT_HITS=0
