@@ -38,6 +38,151 @@ _tshark_field() {
   tshark -G fields 2>/dev/null | grep -qP "\t${field}(\t|$)"
 }
 
+# ─── Stdlib Python fallback (classic pcap, tshark absent) ──────────────────
+# Parses classic libpcap with metapeas_core/pcapscan.py and turns its JSONL
+# records into findings. pcapng/unsupported formats yield no records and are
+# silently ignored (the module reports unsupported_format in its summary).
+_pcap_python_fallback() {
+  local f="$1" work="$2"
+  cmd_exists tshark && return 0
+  local mod="$ROOT/metapeas_core/pcapscan.py"
+  [[ -f "$mod" ]] || return 0
+  if ! cmd_exists python3; then
+    warn "python3 unavailable; Python pcap fallback skipped"
+    return 0
+  fi
+
+  local jsonl="$work/pcapscan.jsonl"
+  python3 "$mod" "$f" > "$jsonl" 2>/dev/null || return 0
+
+  local tsv
+  tsv=$(python3 - "$jsonl" <<'PY' 2>/dev/null
+import json
+import sys
+
+wanted = {
+    "dns_exfil_flag", "flag_in_payload", "http_post_creds",
+    "dns_query", "http_request",
+}
+
+def clean(value):
+    return str(value).replace("\t", " ").replace("\r", " ").replace("\n", " ")[:400]
+
+try:
+    handle = open(sys.argv[1], encoding="utf-8", errors="replace")
+except OSError:
+    sys.exit(0)
+
+with handle:
+    for line in handle:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if record.get("summary"):
+            continue
+        kind = record.get("kind")
+        if kind not in wanted:
+            continue
+        print("\t".join([
+            clean(kind), clean(record.get("value", "")),
+            clean(record.get("detail", "")), clean(record.get("src", "")),
+            clean(record.get("dst", "")), clean(record.get("sport", "")),
+            clean(record.get("dport", "")),
+        ]))
+PY
+)
+  [[ -n "$tsv" ]] || return 0
+
+  local total=0 dns_q=0 http_r=0 had_dns=0 had_http=0
+  local kind value detail src dst sport dport peers
+  while IFS=$'\t' read -r kind value detail src dst sport dport; do
+    [[ -n "$kind" ]] || continue
+    (( total >= 25 )) && break
+    peers="${src:-?}${sport:+:$sport} -> ${dst:-?}${dport:+:$dport}"
+
+    case "$kind" in
+      dns_exfil_flag)
+        had_dns=1
+        finding_detailed \
+          "HIGH" "$CATEGORY_DATA_EXFIL" \
+          "DNS label exfiltration decodes to flag" \
+          "$f" \
+          "A DNS query label carried content that base64/hex-decodes to a brace-flag — the classic DNS exfiltration channel, recoverable without payload inspection." \
+          "HIGH" \
+          --evidence "Flag: ${value}" \
+          --evidence "Query: ${detail:-?}" \
+          --evidence "Flow: ${peers}" \
+          --recommend "Isolate the querying host and review its DNS history" \
+          --recommend "Check for further encoded labels or TXT exfiltration"
+        total=$((total + 1)) ;;
+      flag_in_payload)
+        finding_detailed \
+          "HIGH" "$CATEGORY_HIDDEN_DATA" \
+          "Flag in network payload" \
+          "$f" \
+          "A brace-flag string was recovered from cleartext TCP/UDP payload data in the capture." \
+          "HIGH" \
+          --evidence "Flag: ${value}" \
+          --evidence "Flow: ${peers}" \
+          --recommend "Reassemble the stream and review surrounding protocol content" \
+          --recommend "Correlate with the host that sent or received the payload"
+        total=$((total + 1)) ;;
+      http_post_creds)
+        had_http=1
+        finding_detailed \
+          "HIGH" "$CATEGORY_CREDENTIAL" \
+          "Credentials submitted in POST body" \
+          "$f" \
+          "An HTTP POST body carries credential-like parameters (user/password) sent in cleartext — directly recoverable by any network observer." \
+          "HIGH" \
+          --evidence "Credentials: ${value}" \
+          --evidence "Flow: ${peers}" \
+          --recommend "Extract the full POST body and confirm the parameter names" \
+          --recommend "Determine whether credentials are live and rotate if so"
+        total=$((total + 1)) ;;
+      dns_query)
+        if (( dns_q < 5 )); then
+          had_dns=1
+          finding_detailed \
+            "INTERESTING" "$CATEGORY_NETWORK" \
+            "DNS query" \
+            "$f" \
+            "DNS query observed in the capture (sampled; the Python fallback reports the first few)." \
+            "LOW" \
+            --evidence "Query: ${value}" \
+            --evidence "Flow: ${peers}" \
+            --recommend "Review the full DNS inventory for anomalous domains"
+          dns_q=$((dns_q + 1))
+          total=$((total + 1))
+        fi ;;
+      http_request)
+        if (( http_r < 5 )); then
+          had_http=1
+          finding_detailed \
+            "INTERESTING" "$CATEGORY_NETWORK" \
+            "HTTP request" \
+            "$f" \
+            "Cleartext HTTP request observed in the capture (sampled; the Python fallback reports the first few)." \
+            "LOW" \
+            --evidence "Request: ${value}" \
+            --evidence "Flow: ${peers}" \
+            --recommend "Review the full HTTP inventory for suspicious URIs or hosts"
+          http_r=$((http_r + 1))
+          total=$((total + 1))
+        fi ;;
+    esac
+  done <<< "$tsv"
+
+  (( had_dns )) && _add_proto analyzed dns
+  (( had_http )) && _add_proto analyzed http
+  (( total > 0 )) && log_value "Python pcap fallback records" "$total"
+  return 0
+}
+
 playbook_pcap() {
   local f="$1"
   local work="$TMPROOT/pcap-$RANDOM"
@@ -61,6 +206,9 @@ playbook_pcap() {
   _pcap_check_ftp "$f" "$work"
   _pcap_check_smb "$f" "$work"
   _pcap_check_dhcp "$f" "$work"
+
+  # ─── Stdlib Python fallback when tshark is unavailable (classic pcap only)
+  _pcap_python_fallback "$f" "$work"
 
   # ─── Reactive checks
   _pcap_check_synscan "$f" "$work"
