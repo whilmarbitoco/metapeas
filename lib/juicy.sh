@@ -1639,6 +1639,16 @@ _juicy_decode_engine() {
   local f="$1" module="$2" cache="$3"
   local root="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)}"
   local engine="$root/metapeas_core/decode.py"
+
+  # Per-artifact correlation inputs (read by the chain rule in juicy_scan).
+  _DECODE_PS_COUNT=0
+  _DECODE_SAW_PS=0
+  _DECODE_SAW_KEY=0
+  _DECODE_SAW_URL=0
+  _DECODE_SAW_FLAG=0
+  _DECODE_FIRST_KEY=""
+  _DECODE_FIRST_URL=""
+
   command -v python3 >/dev/null 2>&1 || return 0
   [[ -f "$engine" ]] || return 0
   [[ -f "$f" ]] || return 0
@@ -1667,22 +1677,28 @@ for line in sys.stdin:
     enc = clean(rec.get("encoding", "") or "")
     kind = clean(rec.get("kind", "") or "")
     value = clean(rec.get("value", "") or "")
+    markers = rec.get("markers") or []
+    if isinstance(markers, list):
+        markers = ",".join(clean(m) for m in markers)
+    else:
+        markers = clean(markers)
     head = clean(rec.get("decoded_head", "") or "")
     off = rec.get("source_offset", "")
     if off is None:
         off = ""
-    print("\t".join([str(depth), enc, kind, value, head, str(off)]))
+    print("\t".join([str(depth), enc, kind, value, markers, head, str(off)]))
 ' 2>/dev/null) || return 0
   [[ -n "$tsv" ]] || return 0
 
-  local depth enc kind value head off
+  local depth enc kind value markers head off
   local count=0
-  while IFS=$'\t' read -r depth enc kind value head off; do
+  while IFS=$'\t' read -r depth enc kind value markers head off; do
     [[ -n "$kind" ]] || continue
     (( count >= 25 )) && break
 
     case "$kind" in
       flag)
+        _DECODE_SAW_FLAG=1
         _juice_seen "decode:${kind}:${value}" engine || continue
         finding_detailed \
           "HIGH" "$CATEGORY_HIDDEN_DATA" \
@@ -1698,24 +1714,40 @@ for line in sys.stdin:
         ;;
       ps_marker)
         if (( depth >= 1 )) || [[ "$value" == *"-EncodedCommand"* ]] || [[ "$value" == *"FromBase64String"* ]]; then
+          _DECODE_SAW_PS=1
+          (( _DECODE_PS_COUNT >= 3 )) && continue
           _juice_seen "decode:${kind}:${value}" engine || continue
+          local -a _ps_ev=(
+            --evidence "Encoding: ${enc} (depth ${depth})"
+            --evidence "Matched value: ${value}"
+          )
+          [[ -n "$markers" ]] && _ps_ev+=( --evidence "Markers: ${markers}" )
+          _ps_ev+=(
+            --evidence "Decoded layer: ${head:0:300}"
+            --recommend "Recover the full decoded script and trace its C2 endpoints"
+            --recommend "Hunt for the same encoded command line in process and event logs"
+          )
           finding_detailed \
             "HIGH" "$CATEGORY_EXECUTION" \
             "Encoded PowerShell payload decoded" \
             "$f" \
             "An encoded layer in the artifact decodes to PowerShell execution content, consistent with fileless or scripted payload delivery." \
             "HIGH" \
-            --evidence "Encoding: ${enc} (depth ${depth})" \
-            --evidence "Matched value: ${value}" \
-            --evidence "Decoded layer: ${head:0:300}" \
-            --recommend "Recover the full decoded script and trace its C2 endpoints" \
-            --recommend "Hunt for the same encoded command line in process and event logs"
+            "${_ps_ev[@]}"
+          _DECODE_PS_COUNT=$((_DECODE_PS_COUNT + 1))
         else
           continue
         fi
         ;;
       url|key_material)
         (( depth >= 1 )) || continue
+        if [[ "$kind" == "url" ]]; then
+          _DECODE_SAW_URL=1
+          [[ -n "$_DECODE_FIRST_URL" ]] || _DECODE_FIRST_URL="$value"
+        else
+          _DECODE_SAW_KEY=1
+          [[ -n "$_DECODE_FIRST_KEY" ]] || _DECODE_FIRST_KEY="$value"
+        fi
         _juice_seen "decode:${kind}:${value}" engine || continue
         finding_detailed \
           "POTENTIAL" "$CATEGORY_HIDDEN_DATA" \
@@ -1754,6 +1786,16 @@ _juice_seen() {
 juicy_scan() {
   local f="$1" module="${2:-generic}"
 
+  # Reset per-artifact decode/correlation state up front.
+  _DECODE_PS_COUNT=0
+  _DECODE_SAW_PS=0
+  _DECODE_SAW_KEY=0
+  _DECODE_SAW_URL=0
+  _DECODE_SAW_FLAG=0
+  _DECODE_FIRST_KEY=""
+  _DECODE_FIRST_URL=""
+  _DECODE_CHAIN_FIRED=0
+
   (( JUICY_SCAN )) || return 0
   [[ -f "$f" ]] || return 0
 
@@ -1774,6 +1816,7 @@ juicy_scan() {
 
   local matched=0 high=0 b64hits=0
   local group re sev cat label hits lines cap ctx
+  local _gf_line _gf_kept
   cap=8
   [[ "$MODE" == "quick" ]] && cap=5
 
@@ -1785,6 +1828,20 @@ juicy_scan() {
     label="${JUICY_GROUP_LABEL[$group]}"
 
     hits=$(grep -aoiPe "$re" "$cache" 2>/dev/null | sort -u | head -n "$cap" || true)
+
+    # Brace-token dedupe: a token already covered by the flags group must not
+    # also be reported as an "unrecognized" generic_flags hit (single-line path).
+    if [[ -n "$hits" && "$group" == "generic_flags" ]]; then
+      _gf_kept=""
+      while IFS= read -r _gf_line; do
+        [[ -n "$_gf_line" ]] || continue
+        if printf '%s' "$_gf_line" | grep -aqiPe "${JUICY_GROUP_RE[flags]}"; then
+          continue
+        fi
+        _gf_kept+="${_gf_line}"$'\n'
+      done <<< "$hits"
+      hits="${_gf_kept%$'\n'}"
+    fi
 
     if [[ -n "$hits" ]]; then
       matched=$((matched + 1))
@@ -1825,6 +1882,29 @@ juicy_scan() {
   # Recursive decode engine (Python core) — long/unpadded b64, UTF-16LE -enc,
   # hex, nested layers, URL/key/PS markers. Silent when Python is absent.
   _juicy_decode_engine "$f" "$module" "$cache"
+
+  # Correlated exfil chain: an encoded PowerShell layer plus C2/key material in
+  # the same artifact's decoded layers is one intrusion chain, not disjoint hits.
+  if (( ! _DECODE_CHAIN_FIRED )) && (( _DECODE_SAW_PS )) && \
+     (( _DECODE_SAW_URL || _DECODE_SAW_KEY )); then
+    local -a _chain_ev=()
+    [[ -n "$_DECODE_FIRST_KEY" ]] && _chain_ev+=( --evidence "First key material: ${_DECODE_FIRST_KEY}" )
+    [[ -n "$_DECODE_FIRST_URL" ]] && _chain_ev+=( --evidence "First URL anchor: ${_DECODE_FIRST_URL}" )
+    _chain_ev+=( --evidence "Module: ${module}" )
+    _chain_ev+=( --evidence "Artifact: ${f}" )
+    finding_detailed \
+      "HIGH" "$CATEGORY_EXECUTION" \
+      "Correlated exfil chain: encoded command with key material/C2 in artifact" \
+      "$f" \
+      "The artifact contains an encoded PowerShell layer together with decoded key material or a C2 URL. These are linked stages of one execution/exfiltration chain rather than independent indicators." \
+      "HIGH" \
+      "${_chain_ev[@]}" \
+      --recommend "Decode the embedded config to recover the full C2 and exfil parameters" \
+      --recommend "Treat the recovered URL as a C2 indicator and hunt for related network contact" \
+      --recommend "Hunt the scheduled task or service that launched the encoded command"
+    ttp_annotate "$LAST_FID" "T1059.001" 2>/dev/null
+    _DECODE_CHAIN_FIRED=1
+  fi
 
   # ROT13-obfuscated brace-shaped flags (cvpbPGS{...} → picoCTF{...})
   _JUICE_ROT_HITS=0

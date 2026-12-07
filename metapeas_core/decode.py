@@ -218,10 +218,12 @@ def decode_file(path):
 
     records = []
     seen_hits = {}
+    ps_group_seen = set()
     visited = set()
     extractor = Extractor()
     queue = deque()
     decoded_layers = 0
+    ps_groups = 0
 
     def record_hit(depth, encoding, kind, value, head, offset):
         value = value[:MAX_VALUE_LEN]
@@ -241,9 +243,36 @@ def decode_file(path):
         )
 
     def scan_layer(text, depth, encoding, offset):
+        nonlocal ps_groups
         head = printable_escape(text[:MAX_HEAD_LEN])
+        markers = []
         for kind, value in find_hits(text):
+            if kind == "ps_marker":
+                markers.append(value[:MAX_VALUE_LEN])
+                continue
             record_hit(depth, encoding, kind, value, head, offset)
+
+        if markers:
+            # Collapse every ps_marker in this decoded layer into a single
+            # record so one PowerShell payload is not reported once per marker.
+            layer_hash = hashlib.sha256(
+                text.encode("utf-8", "ignore")
+            ).hexdigest()
+            group_key = (depth, encoding, layer_hash)
+            if group_key not in ps_group_seen:
+                ps_group_seen.add(group_key)
+                ps_groups += 1
+                records.append(
+                    {
+                        "depth": depth,
+                        "encoding": encoding,
+                        "kind": "ps_marker",
+                        "value": markers[0],
+                        "markers": sorted(set(markers)),
+                        "decoded_head": head,
+                        "source_offset": offset,
+                    }
+                )
 
     ascii_text = raw.decode("latin-1")
     scan_layer(ascii_text, 0, "plain", None)
@@ -308,6 +337,7 @@ def decode_file(path):
             "tokens": extractor.total_tokens,
             "decoded_layers": decoded_layers,
             "hits": len(records),
+            "ps_groups": ps_groups,
         }
     )
     return output
