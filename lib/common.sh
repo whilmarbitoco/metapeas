@@ -106,6 +106,31 @@ coverage_summary() {
   fi
 }
 
+# metapeas_core_dir — echo the directory containing the metapeas_core Python
+# modules (decode.py, pcapscan.py), or nothing. Handles both layouts:
+# dev tree ($ROOT/metapeas_core) and installed ($prefix/share/metapeas/metapeas_core,
+# with the launcher's ROOT rewritten to the share dir by bin/install.sh).
+metapeas_core_dir() {
+  local root="${ROOT:-}"
+  if [[ -z "$root" ]]; then
+    root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)"
+  fi
+  local candidates=(
+    "$root/metapeas_core"
+    "$root/share/metapeas/metapeas_core"
+    "$(dirname "$root")/share/metapeas/metapeas_core"
+  )
+  [[ -n "${PREFIX:-}" ]] && candidates+=("$PREFIX/share/metapeas/metapeas_core")
+  local c
+  for c in "${candidates[@]}"; do
+    if [[ -d "$c" ]]; then
+      printf '%s' "$c"
+      return 0
+    fi
+  done
+  return 1
+}
+
 check_tool() {
   local tool="$1"
   if ! cmd_exists "$tool"; then

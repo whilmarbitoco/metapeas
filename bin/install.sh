@@ -26,6 +26,12 @@ install -m 0755 "$ROOT/metapeas" "$prefix/bin/metapeas"
 # Install libraries
 install -m 0644 "$ROOT/lib/"*.sh "$prefix/share/metapeas/lib/"
 
+# Install Python core modules (stdlib-only; used by decode/pcap fallbacks)
+if [[ -d "$ROOT/metapeas_core" ]]; then
+  install -d "$prefix/share/metapeas/metapeas_core"
+  install -m 0644 "$ROOT/metapeas_core/"*.py "$prefix/share/metapeas/metapeas_core/"
+fi
+
 # Install shipped configuration (if present)
 if [[ -f "$ROOT/metapeas.conf" ]]; then
   install -m 0644 "$ROOT/metapeas.conf" "$prefix/share/metapeas/metapeas.conf"

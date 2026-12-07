@@ -37,7 +37,7 @@ assert_contains "$output" "Whilmar Bitoco" "Banner contains developer name"
 output=$("$ROOT/metapeas" --version 2>&1)
 exit_code=$?
 assert_exit_code 0 $exit_code "--version runs without error"
-assert_contains "$output" "0.2.0" "Version reports 0.2.0"
+assert_contains "$output" "0.3.0" "Version reports 0.3.0"
 
 # ─── Test 6: Help flag ─────────────────────────────────────────────────────
 output=$("$ROOT/metapeas" --help 2>&1)

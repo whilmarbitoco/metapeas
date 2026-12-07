@@ -7,3 +7,7 @@ assessment_all_playbooks.txt.orig
 assessment_archive_doc_exec.txt
 # Spec document (living spec, not shipped)
 DETAIL.md
+
+# Python core artifacts
+__pycache__/
+*.pyc

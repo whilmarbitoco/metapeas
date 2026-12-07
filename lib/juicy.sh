@@ -1638,7 +1638,10 @@ _juicy_decode_pass() {
 _juicy_decode_engine() {
   local f="$1" module="$2" cache="$3"
   local root="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)}"
-  local engine="$root/metapeas_core/decode.py"
+  local core_dir=""
+  core_dir=$(ROOT="$root" metapeas_core_dir 2>/dev/null || true)
+  local engine="${core_dir:+$core_dir/}decode.py"
+  [[ -n "$core_dir" ]] || engine="$root/metapeas_core/decode.py"
 
   # Per-artifact correlation inputs (read by the chain rule in juicy_scan).
   _DECODE_PS_COUNT=0

@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "metapeas-core"
+version = "0.3.0"
+description = "Python analysis core for MetaPEAS (stdlib-only decode and pcap modules)"
+requires-python = ">=3.9"
+# Stdlib-only by design: decode.py and pcapscan.py use no third-party packages.
+dependencies = []
+
+[tool.setuptools]
+packages = ["metapeas_core"]

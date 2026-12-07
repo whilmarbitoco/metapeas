@@ -219,6 +219,24 @@ IDENTIFY → VALIDATE → EXAMINE → ANALYZE → CORRELATE → ASSESS → RECOM
 
 It uses conservative language such as **potential**, rather than treating every anomaly as proof of malicious activity.
 
+## Python core (metapeas_core)
+
+Analysis logic is migrating from Bash to a stdlib-only Python package
+(`metapeas_core/`, Python ≥3.9, no third-party dependencies):
+
+- `decode.py` — recursive decode engine: base64 (incl. long/unpadded
+  tokens), hex, UTF-16LE (PowerShell `-enc`), depth ≤3 re-scan; emits
+  JSONL hits that the juicy scan turns into findings and correlates
+  (e.g. encoded command + key material/C2 → exfil-chain finding).
+- `pcapscan.py` — classic-pcap parser used when `tshark` is absent:
+  DNS label-exfiltration decode, HTTP credential/flag extraction.
+
+Bash remains the CLI shell and delegates when `python3` is present;
+without it, the original Bash passes still run. `bin/install.sh` copies
+the package next to `lib/`; `metapeas_core_dir()` resolves both layouts.
+Packaging: `pyproject.toml` (project `metapeas-core`) or the included
+`Dockerfile` (`docker build -t metapeas .`).
+
 ## Testing
 
 ```bash
@@ -231,6 +249,12 @@ It uses conservative language such as **potential**, rather than treating every 
 ./tests/lib/test_detect.sh
 ./tests/lib/test_recurse.sh
 ./tests/lib/test_config.sh
+./tests/lib/test_routing.sh
+./tests/lib/test_decode_engine.sh
+./tests/lib/test_correlate_chain.sh
+./tests/lib/test_budgets.sh
+./tests/lib/test_pcap_python.sh
+./tests/test_logs.sh
 ```
 
 Fixtures (PCAP, disk images, video, DOCX, SQLite) are generated automatically in a temp directory. `python3`, `ffmpeg`, and `file` are required by the test fixtures.

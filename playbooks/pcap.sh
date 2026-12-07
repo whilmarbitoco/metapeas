@@ -45,7 +45,10 @@ _tshark_field() {
 _pcap_python_fallback() {
   local f="$1" work="$2"
   cmd_exists tshark && return 0
-  local mod="$ROOT/metapeas_core/pcapscan.py"
+  local core_dir=""
+  core_dir=$(metapeas_core_dir 2>/dev/null || true)
+  local mod="${core_dir:+$core_dir/}pcapscan.py"
+  [[ -n "$core_dir" ]] || mod="$ROOT/metapeas_core/pcapscan.py"
   [[ -f "$mod" ]] || return 0
   if ! cmd_exists python3; then
     warn "python3 unavailable; Python pcap fallback skipped"
