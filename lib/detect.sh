@@ -9,6 +9,21 @@ identify_file() {
   if cmd_exists file; then file -b "$f" 2>/dev/null; else echo "unknown"; fi
 }
 
+_first_hex() {
+  local f="$1" n="${2:-4}"
+  if cmd_exists xxd; then
+    xxd -l "$n" -p "$f" 2>/dev/null | tr -d '\n'
+  else
+    od -An -tx1 -N "$n" "$f" 2>/dev/null | tr -d ' \n'
+  fi
+}
+
+_zip_has_ooxml() {
+  local f="$1"
+  cmd_exists unzip || return 1
+  unzip -Z1 "$f" 2>/dev/null | grep -aqiE '(\[Content_Types\]\.xml|^word/|^xl/|^ppt/)'
+}
+
 # ─── Artifact Type Detection ────────────────────────────────────────────────
 # Returns structured identification: type, magic, extension, cross-validation
 artifact_type() {
@@ -27,8 +42,32 @@ artifact_type() {
   # `file` command type
   file_type=$(_file_cmd_type "$desc")
 
+  # Content-based refinements. Some formats are indistinguishable by extension
+  # or generic magic alone (OOXML is a ZIP, SQLite may lack an extension,
+  # pcapng/hive/git-config may be reported as plain "data").
+  local refined=""
+  if [[ "$magic_type" == "ZIP" ]] && _zip_has_ooxml "$f"; then
+    refined="document"
+  elif [[ "$magic_type" == *UNKNOWN* || -z "$magic_type" ]]; then
+    if head -c 16 "$f" 2>/dev/null | grep -aqi 'SQLite format 3'; then
+      refined="database"
+    elif [[ "$(_first_hex "$f" 4)" == "0a0d0d0a" ]]; then
+      refined="pcap"
+    elif [[ "$(_first_hex "$f" 4)" == "72656766" ]]; then
+      refined="log"
+    elif head -c 512 "$f" 2>/dev/null | grep -aqiE 'repositoryformatversion|\[core\]' ; then
+      if basename "$f" | grep -aqiE 'config|gitconfig'; then
+        refined="log"
+      fi
+    fi
+  fi
+
   # Cross-validate and determine agreed type
-  agreed_type=$(_cross_validate "$ext_type" "$magic_type" "$file_type" "$desc")
+  if [[ -n "$refined" ]]; then
+    agreed_type="$refined"
+  else
+    agreed_type=$(_cross_validate "$ext_type" "$magic_type" "$file_type" "$desc")
+  fi
 
   # Check for discrepancy
   local discrepancy=0
@@ -65,6 +104,7 @@ _extension_type() {
     *.png|*.jpg|*.jpeg|*.gif|*.bmp|*.tif|*.tiff|*.webp|*.ico|*.svg) echo "image" ;;
     *.wav|*.mp3|*.flac|*.ogg|*.m4a|*.aac|*.wma|*.opus)    echo "audio" ;;
     *.mp4|*.mkv|*.avi|*.mov|*.webm|*.wmv|*.flv|*.m4v|*.3gp) echo "video" ;;
+    *.db|*.sqlite|*.sqlite3|*.mdb|*.dbf)                   echo "database" ;;
     *.pdf)                                                  echo "document" ;;
     *.doc|*.docx|*.xls|*.xlsx|*.ppt|*.pptx|*.odt|*.ods|*.odp|*.rtf) echo "document" ;;
     *.exe|*.dll|*.sys|*.scr|*.com|*.msi|*.appx|*.bundle)  echo "executable" ;;
@@ -101,12 +141,12 @@ _cross_validate() {
 
   # Priority: magic bytes > file command > extension
   case "$magic" in
-    ZIP|PNG|JPEG|ELF|PE|RAR|7Z|GZIP|BZ2|ZSTD|XZ|GIF|ICO|MKV|PDF|OLE|SQLITE|LZMA)
+    ZIP|PNG|JPEG|ELF|PE|RAR|7Z|GZIP|BZ2|ZSTD|XZ|GIF|ICO|MKV|PDF|OLE|SQLITE|LZMA|PCAP|HIVE)
       echo "$(_magic_to_type "$magic")" ;;
-    UNKNOWN)
+    *UNKNOWN*)
       # Fall back to file command
       case "$filecmd" in
-        pcap|disk|memory|image|audio|video|archive|document|executable)
+        pcap|disk|memory|image|audio|video|archive|document|executable|log|database)
           echo "$filecmd" ;;
         *)
           # Fall back to extension
@@ -139,6 +179,8 @@ _magic_to_type() {
     PDF)         echo "document" ;;
     OLE)         echo "document" ;;
     SQLITE)      echo "database" ;;
+    PCAP)        echo "pcap" ;;
+    HIVE)        echo "log" ;;
     LZMA)        echo "archive" ;;
     *)           echo "unknown" ;;
   esac
@@ -276,6 +318,11 @@ playbook_unknown() {
     (( count > 0 )) && info "Printable strings sample ($count lines):"
     (( count > 0 )) && printf '%s\n' "$sample" | head -n 10 | while IFS= read -r line; do log_dim "  $line"; done
   fi
+
+  # Cap generic findings: recursive extraction of archives/PCAPs can otherwise
+  # produce dozens of identical low-value "unsupported artifact" findings.
+  GENERIC_UNSUPPORTED_COUNT=$(( ${GENERIC_UNSUPPORTED_COUNT:-0} + 1 ))
+  (( GENERIC_UNSUPPORTED_COUNT <= 1 )) || return 0
 
   finding_detailed \
     "INTERESTING" \

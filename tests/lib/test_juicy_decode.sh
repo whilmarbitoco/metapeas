@@ -19,6 +19,7 @@ QUIET=1
 TMPROOT="$TMP"
 MODE="quick"
 JUICY_SCAN=1
+JUICE_MAX_MB=512
 mkdir -p "$TMP/findings_store" "$TMP/timeline" "$TMP/correlation" "$TMP/anomaly"
 
 # ─── decode_resolve: single-hop b64 ─────────────────────────────────────────

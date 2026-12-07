@@ -697,6 +697,11 @@ _exec_check_pe_overlay() {
   local f="$1"
   report_check_header "PE overlay detection"
 
+  # objdump can parse arbitrary raw files; only PE images start with MZ.
+  local first2
+  first2=$(_first_hex "$f" 2 2>/dev/null || true)
+  [[ "$first2" != "4d5a" ]] && { check_result_none "PE overlay"; return; }
+
   if ! cmd_exists objdump; then
     warn "objdump not available — PE overlay check skipped"
     return

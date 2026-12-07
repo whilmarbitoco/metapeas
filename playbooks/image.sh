@@ -4,6 +4,77 @@
 
 source "$ROOT/playbooks/_common.sh"
 
+# ─── Polyglot Detection ──────────────────────────────────────────
+# A polyglot file is valid as multiple formats (e.g. PNG+ZIP, JPEG+RAR).
+# Check magic bytes against all known format signatures.
+_image_check_polyglot() {
+  local f="$1" work="$2"
+
+  report_check_header "Polyglot detection"
+
+  if ! cmd_exists xxd; then
+    warn "xxd not available — polyglot check skipped"
+    return
+  fi
+
+  local header
+  header=$(xxd -l 32 -p "$f" 2>/dev/null | tr -d '\n')
+  [[ -n "$header" ]] || { check_result_none "polyglot scan"; return; }
+
+  local detected=()
+  # PNG: 89504e470d0a1a0a
+  [[ "${header:0:16}" == "89504e470d0a1a0a" ]] && detected+=("PNG")
+  # JPEG: ffd8ffe0 or ffd8ffe1
+  [[ "${header:0:8}" == "ffd8ffe0" || "${header:0:8}" == "ffd8ffe1" ]] && detected+=("JPEG")
+  # ZIP: 504b0304
+  [[ "${header:0:8}" == "504b0304" ]] && detected+=("ZIP")
+  # RAR: 526172211a0700
+  [[ "${header:0:14}" == "526172211a0700" ]] && detected+=("RAR")
+  # GZIP: 1f8b08
+  [[ "${header:0:6}" == "1f8b08" ]] && detected+=("GZIP")
+  # PDF: 25504446
+  [[ "${header:0:8}" == "25504446" ]] && detected+=("PDF")
+  # ELF: 7f454c46
+  [[ "${header:0:8}" == "7f454c46" ]] && detected+=("ELF")
+  # ZIP (local file header variant)
+  [[ "${header:0:8}" == "504b0304" ]] && detected+=("ZIP")
+  # 7z: 377abcdb0000
+  [[ "${header:0:10}" == "377abcdb0000" ]] && detected+=("7Z")
+  # CAB: 4d534346
+  [[ "${header:0:8}" == "4d534346" ]] && detected+=("CAB")
+  # BZIP2: 425a68
+  [[ "${header:0:6}" == "425a68" ]] && detected+=("BZIP2")
+  # XZ: fd377a585a00
+  [[ "${header:0:10}" == "fd377a585a00" ]] && detected+=("XZ")
+
+  local unique=()
+  local d
+  for d in "${detected[@]}"; do
+    local found=0
+    local u
+    for u in "${unique[@]}"; do
+      [[ "$u" == "$d" ]] && { found=1; break; }
+    done
+    (( found == 0 )) && unique+=("$d")
+  done
+
+  if (( ${#unique[@]} > 1 )); then
+    finding_detailed \
+      "HIGH" "$CATEGORY_HIDDEN_DATA" \
+      "Polyglot file detected — valid as multiple formats" \
+      "$f" \
+      "File magic bytes match ${#unique[@]} formats: ${unique[*]}. Polyglot files combine multiple file formats in one artifact — a common CTF trick." \
+      "HIGH" \
+      --evidence "Formats: ${unique[*]}" \
+      --evidence "Header: $header" \
+      --recommend "Extract each layer separately — the inner format may contain hidden data" \
+      --recommend "Run binwalk to identify embedded archives" \
+      --recommend "Analyze extracted artifacts recursively"
+  else
+    check_result_none "polyglot signatures"
+  fi
+}
+
 playbook_image() {
   local f="$1"
   local work="$TMPROOT/img-$RANDOM"
@@ -11,26 +82,29 @@ playbook_image() {
 
   playbook_header "IMAGE FORENSICS"
 
-  # ─── Metadata ─────────────────────────────────────────────────────────────
+  # ─── Metadata ─────────────────────────────────────────────────────
   _image_check_metadata "$f" "$work"
 
-  # ─── Structure Integrity ──────────────────────────────────────────────────
+  # ─── Structure Integrity ──────────────────────────────────────────
   _image_check_structure "$f" "$work"
 
-  # ─── JPEG EXIF Thumbnail Analysis ─────────────────────────────────────────
+  # ─── JPEG EXIF Thumbnail Analysis ─────────────────────────────────
   _image_check_jpeg_thumbnail "$f" "$work"
 
-  # ─── GIF Frame Analysis ──────────────────────────────────────────────────
+  # ─── GIF Frame Analysis ──────────────────────────────────────────
   _image_check_gif_frames "$f" "$work"
 
-  # ─── Embedded Data (binwalk) ──────────────────────────────────────────────
+  # ─── Embedded Data (binwalk) ──────────────────────────────────────
   _image_check_binwalk "$f" "$work"
 
-  # ─── PNG Chunk Analysis ───────────────────────────────────────────────────
+  # ─── PNG Chunk Analysis ───────────────────────────────────────────
   _image_check_png_chunks "$f" "$work"
 
-  # ─── Steganography Checks ─────────────────────────────────────────────────
+  # ─── Steganography Checks ─────────────────────────────────────────
   _image_check_stego "$f" "$work"
+
+  # ─── Polyglot Detection ───────────────────────────────────────────
+  _image_check_polyglot "$f" "$work"
 }
 
 # ─── JPEG EXIF Thumbnail Analysis ──────────────────────────────────────────
@@ -586,7 +660,7 @@ _image_check_binwalk() {
   # Deep mode: the slower binwalk scan, bounded, for zlib/deflate & exotic magics.
   local binwalk_out="$work/binwalk.txt"
   local binwalk_hits="" embedded_entries=0
-  if [[ "$MODE" != "quick" ]] && playbook_require binwalk "Signature analysis for embedded data"; then
+  if playbook_require binwalk "Signature analysis for embedded data"; then
     binwalk_hits=$(bounded_binwalk "$f" "$binwalk_out")
   fi
 
@@ -723,7 +797,7 @@ _image_check_stego() {
   local ext="${f,,}"
 
   # ── PNG: zsteg ────────────────────────────────────────────────────────────
-  if [[ "$MODE" != "quick" ]] && ([[ "$magic" == "PNG" ]] || [[ "$ext" == *.png ]]); then
+  if ([[ "$magic" == "PNG" ]] || [[ "$ext" == *.png ]]); then
     if playbook_require zsteg "PNG LSB steganography analysis"; then
       local zsteg_out
       zsteg_out=$(playbook_run "zsteg" timeout 30 zsteg -a "$f" 2>/dev/null)
@@ -760,7 +834,7 @@ _image_check_stego() {
   fi
 
   # ── JPEG: steghide ────────────────────────────────────────────────────────
-  if [[ "$MODE" != "quick" ]] && ([[ "$magic" == "JPEG" ]] || [[ "$ext" =~ \.(jpg|jpeg)$ ]]); then
+  if ([[ "$magic" == "JPEG" ]] || [[ "$ext" =~ \.(jpg|jpeg)$ ]]); then
     if playbook_require steghide "JPEG steganography analysis"; then
       local steg_dir="$work/steghide"
       mkdir -p "$steg_dir"

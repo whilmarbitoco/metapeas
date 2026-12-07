@@ -41,7 +41,7 @@ _juicy_scatter_detect() {
     # Raw file path: read lines directly, slide window over consecutive lines.
     local window="${JUICY_SCATTER_WINDOW:-5}"
     local cap="${JUICY_SCATTER_CAP:-3}"
-    local max_lines=100000
+    local max_lines=${JUICY_SCATTER_MAX_LINES:-400}
     local total_lines=0
     local line_i=0
     local -a window_lines=()
@@ -60,26 +60,43 @@ _juicy_scatter_detect() {
       # flags group: relax the brace content class so non-class chars (spaces, colons,
       # etc.) between { and } do not break the match
       if [[ "$group" == "flags" ]]; then
-        scatter_re='(?:flag|ctf|h4g|\w*ctf|pwn|thm|htb|chtb|umh4g)\{[^}]{1,512}\}'
+        scatter_re="${JUICY_GROUP_RE[flags]}"
       fi
       printf '%s' "$stripped" | grep -aoiPe "$scatter_re" 2>/dev/null | head -1 || true
     }
 
+    # Build one combined pattern so each window costs a single grep process
+    # instead of one per group (the old approach made --deep unbounded on logs).
+    local combined_re="" group re
+    for group in $groups; do
+      re="${JUICY_GROUP_RE[$group]:-}"
+      [[ -n "$re" ]] || continue
+      combined_re="${combined_re}${combined_re:+|}${re}"
+    done
+
     while IFS= read -r line; do
       [[ -z "$line" ]] && continue
       window_lines+=("$line")
-      (( total_lines++ ))
+      total_lines=$((total_lines + 1))
       (( total_lines > max_lines )) && break
 
       if (( ${#window_lines[@]} >= window )); then
         joined=$(printf '%s ' "${window_lines[@]}")
         stripped=$(printf '%s' "$joined" | tr -d '[:space:]')
+        hit=$(printf '%s' "$stripped" | grep -aoiPe "$combined_re" 2>/dev/null | head -1 || true)
+        [[ -n "$hit" ]] || { window_lines=("${window_lines[@]:1}"); continue; }
+        hit_group=""
         for group in $groups; do
           re="${JUICY_GROUP_RE[$group]:-}"
           [[ -n "$re" ]] || continue
-          hit=$(_juicy_scatter_match "$joined" "$stripped" "$group" "$re")
-          [[ -n "$hit" ]] || continue
-          match_key="${group}\t${hit:0:120}"
+          if printf '%s' "$hit" | grep -aqiPe "$re"; then
+            hit_group="$group"
+            break
+          fi
+        done
+        [[ -n "$hit_group" ]] || { window_lines=("${window_lines[@]:1}"); continue; }
+        group="$hit_group"
+        match_key="${group}\t${hit:0:120}"
           if ! _juice_seen "$match_key" scatter; then
             continue
           fi
@@ -102,7 +119,6 @@ _juicy_scatter_detect() {
             --recommend "Rotate the credential if live; submit the flag if CTF"
           ttp_annotate "$LAST_FID" "$(ttp_of_group "$group" 2>/dev/null)" 2>/dev/null
           (( cap-- > 0 )) || break 2
-        done
         # Slide: drop the oldest line
         window_lines=("${window_lines[@]:1}")
       fi
@@ -158,8 +174,16 @@ _juicy_scatter_detect() {
     readarray -t lines < "$cache" 2>/dev/null || true
     (( ${#lines[@]} == 0 )) && return 0
     local total=${#lines[@]}
-    local groups="flags ssh_keys cloud_keys jwt_bearer secrets passwords connection_uris hashes"
+    local max_lines=${JUICY_SCATTER_MAX_LINES:-400}
+    (( total > max_lines )) && total=$max_lines
+    local groups="flags generic_flags ssh_keys cloud_keys jwt_bearer secrets passwords connection_uris hashes"
     local group re hit match_key sev cat label off n
+    local combined_re=""
+    for group in $groups; do
+      re="${JUICY_GROUP_RE[$group]:-}"
+      [[ -n "$re" ]] || continue
+      combined_re="${combined_re}${combined_re:+|}${re}"
+    done
     for (( i = 0; i < total; i++ )); do
       local window_lines=()
       for (( n = 0; n < window && i + n < total; n++ )); do
@@ -167,12 +191,20 @@ _juicy_scatter_detect() {
       done
       local joined
       joined=$(printf '%s ' "${window_lines[@]}")
+      hit=$(printf '%s' "$joined" | grep -aoiPe "$combined_re" 2>/dev/null | head -1 || true)
+      [[ -n "$hit" ]] || continue
+      hit_group=""
       for group in $groups; do
         re="${JUICY_GROUP_RE[$group]:-}"
         [[ -n "$re" ]] || continue
-        hit=$(printf '%s' "$joined" | grep -aoiPe "$re" 2>/dev/null | head -1 || true)
-        [[ -n "$hit" ]] || continue
-        match_key="${group}\t${hit:0:120}"
+        if printf '%s' "$hit" | grep -aqiPe "$re"; then
+          hit_group="$group"
+          break
+        fi
+      done
+      [[ -n "$hit_group" ]] || continue
+      group="$hit_group"
+      match_key="${group}\t${hit:0:120}"
         if ! _juice_seen "$match_key" scatter; then
           continue
         fi
@@ -192,7 +224,6 @@ _juicy_scatter_detect() {
       local _ttp
       _ttp=$(ttp_of_group "$group" 2>/dev/null)
       [[ -n "$_ttp" ]] && ttp_annotate "$LAST_FID" "$_ttp" 2>/dev/null
-      done
     done
   fi
   return 0
@@ -213,7 +244,7 @@ _juicy_try_reassemble() {
   local total=0
   while IFS= read -r line; do
     lines+=("$line")
-    (( total++ ))
+    total=$((total + 1))
   done < "$f"
   (( total == 0 )) && return 0
   local -a open_parts=() open_lines=()
@@ -269,7 +300,7 @@ _juicy_try_reassemble() {
           --recommend "Extract lines ${open_ln}–${close_ln} from the artifact" \
           --recommend "Review surrounding log entries for context" \
           --recommend "Rotate the credential if live; submit the flag if CTF"
-        (( pair_count++ ))
+        pair_count=$((pair_count + 1))
       fi
     done
   done
@@ -284,7 +315,12 @@ declare -A JUICY_GROUP_LABEL JUICY_GROUP_SEV JUICY_GROUP_CAT JUICY_GROUP_RE
 JUICY_GROUP_LABEL[flags]="CTF flag"
 JUICY_GROUP_SEV[flags]="HIGH"
 JUICY_GROUP_CAT[flags]="HIDDEN_DATA"
-JUICY_GROUP_RE[flags]='\b(?:flag|ctf|h4g|\w*ctf|pwn|thm|htb|chtb|umh4g)\{[A-Za-z0-9_\-./+=]{1,512}\}'
+JUICY_GROUP_RE[flags]='(?:flag|ctf|h4g|\w*ctf|pwn|thm|htb|chtb|umh4g|neo|gigem|pico|uiuctf|nahamcon|defcamp|dadsec|backdoor|mayhem|zero|0x|hack|risec|shell|run|cube|glacier|pbctf|ractf|actf|nctf|hsctf|zer0pts|codegate|defcon|key|token|KEY|TOKEN)\{[^}]{1,512}\}'
+
+JUICY_GROUP_LABEL[generic_flags]="Unrecognized brace-shaped flag token"
+JUICY_GROUP_SEV[generic_flags]="POTENTIAL"
+JUICY_GROUP_CAT[generic_flags]="HIDDEN_DATA"
+JUICY_GROUP_RE[generic_flags]='\b[A-Za-z][A-Za-z0-9_]{2,20}\{[A-Za-z0-9_@!#$%&*+\-./:=,;?~ ]{4,200}\}'
 
 JUICY_GROUP_LABEL[ssh_keys]="SSH/PGP private key"
 JUICY_GROUP_SEV[ssh_keys]="HIGH"
@@ -495,7 +531,7 @@ JUICY_GROUP_CAT[log_sensitive_path]="COLLECTION"
 JUICY_GROUP_RE[log_sensitive_path]='(?i)(?:/etc/(?:shadow|passwd|sudoers|group|security)|/proc/(?:self/)?(?:environ|cmdline)|SAM|SECURITY|SYSTEM|NTDS\.dit|\.env|\.aws/credentials|wp-config\.php|web\.config|database\.yml|application\.properties|settings\.py|id_rsa|id_ed25519|pg_hba\.conf)\b'
 
 # ─── Group Selection ────────────────────────────────────────────────────────
-JUICY_BASE_GROUPS="flags ssh_keys cloud_keys jwt_bearer secrets passwords connection_uris hashes"
+JUICY_BASE_GROUPS="flags generic_flags ssh_keys cloud_keys jwt_bearer secrets passwords connection_uris hashes"
 JUICY_DEEP_GROUPS="usernames query_creds emails certs webhooks_bots docker_auth azure gcp smtp_creds mssql_creds snowflake pwrsh_cmds web_attacks cred_refs"
 
 _juicy_groups_for() {
@@ -804,7 +840,7 @@ _juicy_deep_scatter() {
 _juicy_deep_match() {
   local f="$1" module="$2" cache="$3" stripped="$4" first="$5" last="$6"
   local match_key hit hit_full
-  local groups="flags ssh_keys cloud_keys jwt_bearer secrets passwords connection_uris hashes"
+  local groups="flags generic_flags ssh_keys cloud_keys jwt_bearer secrets passwords connection_uris hashes"
   local group re sev cat label
 
   for group in $groups; do
@@ -815,7 +851,7 @@ _juicy_deep_match() {
     # between { and } (the restrictive char class fails on non-class chars
     # like timestamps that appear between fragments in assembled content).
     if [[ "$group" == "flags" ]]; then
-      scatter_re='(?:flag|ctf|h4g|\w*ctf|pwn|thm|htb|chtb|umh4g)\{[^}]{1,512}\}'
+      scatter_re="${JUICY_GROUP_RE[flags]}"
       hit=$(printf '%s' "$stripped" | grep -aoiPe "$scatter_re" 2>/dev/null | head -1 || true)
     else
       hit=$(printf '%s' "$stripped" | grep -aoiPe "$re" 2>/dev/null | head -1 || true)
@@ -832,7 +868,8 @@ _juicy_deep_match() {
 
     # Get the full matched content (not just the regex match)
     if [[ "$group" == "flags" ]]; then
-      hit_full=$(printf '%s' "$stripped" | grep -aoiPe "(?:flag|ctf|h4g|\w*ctf|pwn|thm|htb|chtb|umh4g)\{[^}]{1,512}\}" 2>/dev/null | head -1 || echo "$hit")
+      local flags_re="${JUICY_GROUP_RE[flags]}"
+      hit_full=$(printf '%s' "$stripped" | grep -aoiPe "$flags_re" 2>/dev/null | head -1 || echo "$hit")
     else
       hit_full=$(printf '%s' "$stripped" | grep -aoiPe "(?<!\w)${re}" 2>/dev/null | head -1 || echo "$hit")
     fi
@@ -870,7 +907,7 @@ _juicy_ws_strip_scan() {
   stripped=$(_juicy_strip_ws < "$f" 2>/dev/null || true)
   [[ -z "$stripped" || ${#stripped} -lt 10 ]] && return 0
 
-  local groups="flags ssh_keys cloud_keys jwt_bearer secrets passwords connection_uris hashes"
+  local groups="flags generic_flags ssh_keys cloud_keys jwt_bearer secrets passwords connection_uris hashes"
   local group re hit match_key sev cat label
 
   for group in $groups; do
@@ -881,7 +918,7 @@ _juicy_ws_strip_scan() {
     # between { and } (the restrictive char class fails on non-class chars
     # like ':' that may appear in obfuscated content).
     if [[ "$group" == "flags" ]]; then
-      local scatter_re='(?:flag|ctf|h4g|\w*ctf|pwn|thm|htb|chtb|umh4g)\{[^}]{1,512}\}'
+      local scatter_re="${JUICY_GROUP_RE[flags]}"
       ws_re="$scatter_re"
     else
       # Remove leading \b for ws-stripped content (word boundaries are unreliable
@@ -932,7 +969,7 @@ _juicy_ctrl_strip_scan() {
   stripped=$(_juicy_strip_ctrl < "$f" 2>/dev/null | _juicy_strip_ws 2>/dev/null || true)
   [[ -z "$stripped" || ${#stripped} -lt 10 ]] && return 0
 
-  local groups="flags ssh_keys cloud_keys jwt_bearer secrets passwords connection_uris hashes"
+  local groups="flags generic_flags ssh_keys cloud_keys jwt_bearer secrets passwords connection_uris hashes"
   local group re hit match_key sev cat label
 
   for group in $groups; do
@@ -943,7 +980,7 @@ _juicy_ctrl_strip_scan() {
     # between { and } (the restrictive char class fails on non-class chars
     # like ':' that may appear in obfuscated content).
     if [[ "$group" == "flags" ]]; then
-      ws_re='(?:flag|ctf|h4g|\w*ctf|pwn|thm|htb|chtb|umh4g)\{[^}]{1,512}\}'
+      ws_re="${JUICY_GROUP_RE[flags]}"
     else
       ws_re="${re#\\b}"
     fi
@@ -1003,7 +1040,7 @@ _juicy_reverse_scan() {
   rev_stripped=$(printf '%s' "$reversed" | _juicy_strip_ws 2>/dev/null || true)
   [[ -z "$rev_stripped" || ${#rev_stripped} -lt 10 ]] && return 0
 
-  local groups="flags ssh_keys cloud_keys jwt_bearer secrets passwords connection_uris hashes"
+  local groups="flags generic_flags ssh_keys cloud_keys jwt_bearer secrets passwords connection_uris hashes"
   local group re hit match_key sev cat label
 
   for group in $groups; do
@@ -1192,7 +1229,7 @@ _juicy_tag_strip_scan() {
   stripped_tags_as_chars=$(grep -oaP '<([a-zA-Z0-9]+)[^>]*>' "$f" 2>/dev/null | cut -d: -f2 | tr -d '\n' 2>/dev/null || true)
   [[ -z "$stripped_remove" && -z "$stripped_replace" && -z "$stripped_tags_as_chars" ]] && return 0
 
-  local groups="flags ssh_keys cloud_keys jwt_bearer secrets passwords connection_uris hashes"
+  local groups="flags generic_flags ssh_keys cloud_keys jwt_bearer secrets passwords connection_uris hashes"
   local group re hit match_key sev cat label ws_re
 
   for group in $groups; do
@@ -1203,7 +1240,7 @@ _juicy_tag_strip_scan() {
     # between { and } (the restrictive char class fails on non-class chars
     # like ':' that may appear in obfuscated content).
     if [[ "$group" == "flags" ]]; then
-      ws_re='(?:flag|ctf|h4g|\w*ctf|pwn|thm|htb|chtb|umh4g)\{[^}]{1,512}\}'
+      ws_re="${JUICY_GROUP_RE[flags]}"
     else
       ws_re="${re#\\b}"
     fi
@@ -1401,8 +1438,8 @@ _juicy_deep_obfuscation_scan() {
   (( JUICY_SCAN )) || return 0
   [[ -f "$f" ]] || return 0
 
-  # Only run deep obfuscation scans in deep mode or when explicitly enabled
-  [[ "$MODE" == "deep" || "${JUICY_DEEP_OBFUSCATION:-0}" == "1" ]] || return 0
+  # Obfuscation passes always-on for CTF; gated by JUICY_DEEP_OBFUSCATION=0 to disable
+  [[ "${JUICY_DEEP_OBFUSCATION:-1}" == "0" ]] || return 0
 
   # 1. Non-consecutive deep scatter
   _juicy_deep_scatter "$f" "$module" "$cache"
@@ -1427,6 +1464,31 @@ _juicy_deep_obfuscation_scan() {
 
   # 8. Hex-encoded content scan
   _juicy_hex_scan "$f" "$module" "$cache"
+}
+
+# ─── Sentence-Context Flag Detection ────────────────────────────────────
+# Catches flags embedded in natural language:
+# "Your flag is: flag{...}", "Here is your flag: flag{...}", etc.
+_juicy_sentence_flags() {
+  local f="$1" module="$2" cache="$3"
+  local prefixes='flag|ctf|h4g|\w*ctf|pwn|thm|htb|chtb|umh4g|neo|gigem|pico|key|token|KEY|TOKEN'
+  if [[ -n "${CONFIG_FLAG_PREFIXES_CSV:-}" ]]; then
+    prefixes="${prefixes}|${CONFIG_FLAG_PREFIXES_CSV//,/|}"
+  fi
+  local pattern="(?i)(?:your flag is|here is your flag|the flag is|congratulations|you got|well done|the answer is|try|hint[:\s]*the flag is|flag[:\s]*)\s*(?:${prefixes})\{[^}]{1,512}\}"
+
+  grep -aoiPe "$pattern" "$cache" 2>/dev/null | head -n 50 | sort -u | while IFS= read -r hit; do
+    [[ -n "$hit" ]] || continue
+    finding_detailed \
+      "HIGH" "$CATEGORY_HIDDEN_DATA" \
+      "Juicy strings: sentence-context flag" \
+      "$f" \
+      "A flag embedded in natural language context was not caught by the inline regex." \
+      "HIGH" \
+      --evidence "Matched: ${hit:0:200}" \
+      --recommend "Submit the flag and check for additional context clues"
+    ttp_annotate "$LAST_FID" "T1027" 2>/dev/null
+  done
 }
 
 # ─── ROT13 Pass ─────────────────────────────────────────────────────────────
@@ -1663,6 +1725,9 @@ juicy_scan() {
   # Only runs in deep mode; catches obfuscation that single-pass and
   # consecutive-line scatter miss.
   _juicy_deep_obfuscation_scan "$f" "$module" "$cache"
+
+  # Sentence-context flags: "Your flag is: flag{...}", etc.
+  _juicy_sentence_flags "$f" "$module" "$cache"
 
   # Aggregated severity rules
   if (( high > 0 )) || (( b64hits > 0 )); then

@@ -122,7 +122,7 @@ mkdir -p "$TMP/juicy"
 printf 'picoCTF{juice_pico_test}\nflag{pico}\nH4G{juice_hag_test}\n' > "$TMP/juicy/flag.txt"
 printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----\n' > "$TMP/juicy/id_rsa"
 printf 'AWS_ACCESS_KEY_ID=AKIAJUICETESTINGKEYA\npassword=hunter2secret\n' > "$TMP/juicy/creds.txt"
-create_test_zip "$TMP/juicy/secrets.zip" "notes.txt" "user:pass\nflag{nested_recursive_flag}"
+create_test_zip "$TMP/juicy/secrets.zip" "notes.txt" "$(printf 'user:pass\nflag{nested_recursive_flag}')"
 output=$("$ROOT/metapeas" --no-color "$TMP/juicy" 2>&1)
 exit_code=$?
 assert_exit_code 0 $exit_code "Juicy scan directory runs without error"

@@ -439,6 +439,12 @@ sde_decode_scan() {
     return
   fi
 
+  # Bound the candidate set. Large artifacts contain thousands of random
+  # base64/hex-looking strings; decoding and re-scanning all of them makes
+  # --deep effectively unbounded. Keep the most useful bounded subset.
+  local max_candidates=${SDE_MAX_DECODE_CANDIDATES:-60}
+  suspicious_strings=$(printf '%s\n' "$suspicious_strings" | sort -u | head -n "$max_candidates" 2>/dev/null || true)
+
   local decoded_count=0
   local decode findings=()
   while IFS= read -r candidate; do
@@ -465,8 +471,9 @@ sde_decode_scan() {
         SDE_MATCHES=$((SDE_MATCHES + 1))
       fi
 
-      # Check for any juicy pattern in decoded content
-      if [[ ${#findings[@]} -eq 0 ]]; then
+      # Check for any juicy pattern in decoded content. The highlighter regex is
+      # very large, so only apply it to the first few decoded values.
+      if (( ${#findings[@]} == 0 )) && (( decoded_count <= 20 )); then
         local any_hits
         any_hits=$(echo "$DEC" | grep -aoiPe "${JUICY_HL_RE:-}" 2>/dev/null | head -3 || true)
         if [[ -n "$any_hits" ]]; then
@@ -586,6 +593,7 @@ sde_entropy_scan() {
   # (long, printable, no whitespace) are flagged.
 
   local candidates=()
+  local max_candidates=${SDE_MAX_ENTROPY_CANDIDATES:-80}
   while IFS= read -r line; do
     [[ -z "$line" ]] && continue
     [[ ${#line} -lt 16 ]] && continue
@@ -598,7 +606,7 @@ sde_entropy_scan() {
       continue
     fi
     candidates+=("$line")
-  done < <(strings -n 16 "$cache" 2>/dev/null | sort -u || true)
+  done < <(strings -n 16 "$cache" 2>/dev/null | sort -u | head -n "$max_candidates" || true)
 
   if (( ${#candidates[@]} == 0 )); then
     return

@@ -3,6 +3,11 @@ set -uo pipefail
 
 VERSION="0.2.0"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# lib/common.sh assigns a default NO_COLOR, so remember whether the caller set it.
+NO_COLOR_FROM_ENV=0
+if [[ -n "${NO_COLOR+x}" ]]; then
+  NO_COLOR_FROM_ENV=1
+fi
 
 # ─── Source Libraries ───────────────────────────────────────────────────────
 source "$ROOT/lib/common.sh"
@@ -17,6 +22,7 @@ source "$ROOT/lib/juicy.sh"
 source "$ROOT/lib/mactimeline.sh"
 source "$ROOT/lib/anomaly.sh"
 source "$ROOT/lib/sde.sh"
+source "$ROOT/lib/config.sh"
 
 # ─── Usage ──────────────────────────────────────────────────────────────────
 usage() {
@@ -40,6 +46,8 @@ Options:
   --no-juice          Disable juicy string/flag/credential pattern scan
   --juice-max-mb N    Max bytes scanned for juicy patterns per artifact (default 512)
   --no-color          Disable terminal colors
+  --config PATH       Load configuration from PATH (instead of auto-discovery)
+  --print-config      Print effective configuration and exit
   --mactime           Show complete MAC timeline (uncapped) for disk images
   --version           Print version
   --doctor [mode]     Installation health check: --check, --deps, --modules,
@@ -56,24 +64,48 @@ Examples:
 USAGE
 }
 
+# ─── Configuration (metapeas.conf) ──────────────────────────────────────────
+# Pre-scan for --config so discovery honors CLI precedence before parsing.
+CONFIG_CLI_PATH=""
+_prev_arg=""
+for _arg in "$@"; do
+  if [[ "$_prev_arg" == "--config" ]]; then
+    CONFIG_CLI_PATH="$_arg"
+  fi
+  case "$_arg" in
+    --config=*) CONFIG_CLI_PATH="${_arg#--config=}" ;;
+  esac
+  _prev_arg="$_arg"
+done
+unset _prev_arg _arg
+config_discover
+
 # ─── Parse Arguments ────────────────────────────────────────────────────────
-MODE="quick"
-JSON=0
-QUIET=0
-RECURSE=1
-MAX_DEPTH=4
-MAX_SIZE_MB=100
-MAX_FILES=200
+MODE="${CONFIG_MODE:-quick}"
+JSON="${CONFIG_JSON:-0}"
+QUIET="${CONFIG_QUIET:-0}"
+RECURSE="${CONFIG_RECURSE:-1}"
+MAX_DEPTH="${CONFIG_MAX_DEPTH:-4}"
+MAX_SIZE_MB="${CONFIG_MAX_SIZE_MB:-100}"
+MAX_FILES="${CONFIG_MAX_FILES:-200}"
 OUT=""
-NO_COLOR="${NO_COLOR:-0}"
-JUICY_SCAN=1
-JUICE_MAX_MB=512
-SDE_SCAN=1
+if (( NO_COLOR_FROM_ENV )); then
+  : # respect existing environment
+else
+  NO_COLOR=0
+  if [[ -n "${CONFIG_NO_COLOR:-}" ]]; then
+    NO_COLOR="$CONFIG_NO_COLOR"
+  fi
+fi
+JUICY_SCAN="${CONFIG_JUICY:-1}"
+JUICE_MAX_MB="${CONFIG_JUICE_MAX_MB:-512}"
+SDE_SCAN="${CONFIG_SDE:-1}"
 MACMODE=0
 GIT=0
 DOCTOR=0
 DOCTOR_ARGS=()
 TARGETS=()
+PRINT_CONFIG=0
 
 while (($#)); do
   case "$1" in
@@ -82,6 +114,9 @@ while (($#)); do
     --git)         GIT=1; shift ;;
     --json)        JSON=1; shift ;;
     --quiet)       QUIET=1; shift ;;
+    --config)      CONFIG_CLI_PATH="${2:-}"; [[ -n "$CONFIG_CLI_PATH" ]] || die "--config requires a path"; shift 2 ;;
+    --config=*)    CONFIG_CLI_PATH="${1#--config=}"; [[ -n "$CONFIG_CLI_PATH" ]] || die "--config requires a path"; shift ;;
+    --print-config) PRINT_CONFIG=1; shift ;;
     --output)      OUT="${2:-}"; [[ -n "$OUT" ]] || die "--output requires a directory"; OUT_GIVEN=1; export OUT_GIVEN; shift 2 ;;
     --max-depth)   MAX_DEPTH="${2:-}"; shift 2 ;;
     --max-size)    MAX_SIZE_MB="${2:-}"; shift 2 ;;
@@ -118,6 +153,11 @@ while (($#)); do
   esac
 done
 
+if (( PRINT_CONFIG )); then
+  config_print
+  exit 0
+fi
+
 (( ${#TARGETS[@]} > 0 )) || (( DOCTOR )) || { usage; exit 1; }
 [[ "$MAX_DEPTH" =~ ^[0-9]+$ ]] || die "max-depth must be numeric"
 [[ "$MAX_SIZE_MB" =~ ^[0-9]+$ ]] || die "max-size must be numeric"
@@ -136,6 +176,9 @@ if (( DOCTOR )); then
   fi
   exit 0
 fi
+
+# ─── Apply configured flag patterns (normal path only) ─────────────────────
+config_apply_flags
 
 # ─── Initialize Runtime ─────────────────────────────────────────────────────
 init_runtime "$OUT" "$JSON"

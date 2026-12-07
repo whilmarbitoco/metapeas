@@ -616,6 +616,36 @@ _document_check_embedded_types() {
   fi
 }
 
+# ─── Scan extracted OOXML parts (deep mode) ──────────────────────────────────
+# Challenge flags and credentials are often placed in docProps/core.xml or
+# word/document.xml rather than the raw ZIP container bytes. A bounded set of
+# XML/rels parts is extracted and passed through the juicy engine.
+_document_juicy_extracted() {
+  local f="$1"
+  [[ "$MODE" == "deep" ]] || return 0
+  declare -F juicy_scan >/dev/null 2>&1 || return 0
+  cmd_exists unzip || return 0
+  case "$(basename "$f" | tr '[:upper:]' '[:lower:]')" in
+    *.docx|*.xlsx|*.pptx|*.docm|*.xlsm|*.pptm) ;;
+    *) return 0 ;;
+  esac
+
+  local work="$TMPROOT/doc-juice-$RANDOM"
+  mkdir -p "$work"
+  local listing part base scanned=0
+  listing=$(unzip -Z1 "$f" 2>/dev/null | grep -E '\.(xml|rels)$' | head -n 30 || true)
+  [[ -n "$listing" ]] || return 0
+  while IFS= read -r part; do
+    [[ -n "$part" ]] || continue
+    base="${part##*/}"
+    unzip -o -j "$f" "$part" -d "$work" >/dev/null 2>&1 || continue
+    [[ -f "$work/$base" ]] || continue
+    juicy_scan "$work/$base" "document" >/dev/null 2>&1 || true
+    scanned=$((scanned + 1))
+  done <<< "$listing"
+  (( scanned > 0 )) && log_value "Office XML parts scanned" "$scanned"
+}
+
 playbook_document() {
   local f="$1"
 
@@ -633,4 +663,5 @@ playbook_document() {
   _document_check_dde_xml "$f"
   _document_check_embedded_types "$f"
   _document_check_structure "$f"
+  _document_juicy_extracted "$f"
 }

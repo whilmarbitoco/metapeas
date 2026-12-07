@@ -174,6 +174,8 @@ file_magic() {
     25504446*)          echo "PDF" ;;
     d0cf11e0a1b11ae1*)  echo "OLE" ;;
     53514c6974652066*)  echo "SQLITE" ;;
+    d4c3b2a1*|a1b2c3d4*|4d3c2b1a*|0a0d0d0a*) echo "PCAP" ;;
+    72656766*)          echo "HIVE" ;;
     4c5a4d41*)          echo "LZMA" ;;
     62766831*)          echo "BROTLI" ;;
     *)

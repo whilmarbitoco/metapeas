@@ -6,6 +6,29 @@
 
 source "$ROOT/playbooks/_common.sh"
 
+# ─── Defanged IOC / domain-list recognition ─────────────────────────────────
+# OSINT exports and threat-intel feeds often consist almost entirely of
+# defanged domains (example[.]com, hxxp). Treat a large list as an IOC feed
+# rather than an ordinary system log.
+_logs_defanged_ioc_list() {
+  local f="$1"
+  [[ "${IOC_LIST_SEEN:-}" == "$f" ]] && return 0
+  IOC_LIST_SEEN="$f"
+  local n
+  n=$(grep -ac '\[\.\]' "$f" 2>/dev/null || true)
+  [[ "$n" =~ ^[0-9]+$ ]] || n=0
+  (( n >= 50 )) || return 0
+  finding_detailed "POTENTIAL" "RECONNAISSANCE" \
+    "Large defanged domain / IOC list" \
+    "$f" \
+    "The file contains $n defanged domain indicators, consistent with an OSINT export or threat-intelligence IOC feed rather than an ordinary system log." \
+    "MEDIUM" \
+    --evidence "Defanged domain lines: $n" \
+    --evidence "$(grep -a '\[\.\]' "$f" 2>/dev/null | head -3 | tr '\n' ' ')" \
+    --recommend "Pivot on the domains against proxy, DNS, and endpoint telemetry" \
+    --recommend "Refang indicators before enrichment or blocklisting"
+}
+
 playbook_log() {
   local f="$1"
   local work="${2:-$TMPROOT/logs-$RANDOM}"
@@ -34,6 +57,7 @@ playbook_log() {
 
   # ─── Deep-mode per-line analysis ───────────────────────────────────────────
   _logs_deep "$f" "$work" "$fmt"
+  _logs_defanged_ioc_list "$f"
 }
 
 # ─── Classify log format from first 50 lines ────────────────────────────────
@@ -314,6 +338,287 @@ _logs_quick_universal() {
   else
     check_result_none "Suspicious command indicators"
   fi
+
+  # Web access-log attack indicators
+  _logs_web_attack_indicators "$f" "$work" "$fmt"
+}
+
+# ─── Web access-log attack indicators ───────────────────────────────────────
+_logs_web_attack_indicators() {
+  local f="$1" work="$2" fmt="${3:-unknown}"
+
+  case "$fmt" in
+    apache|es_json|splunk_json|cloudwatch_json|json) ;;
+    *) return ;;
+  esac
+
+  local web_lines="$work/web_lines"
+  : > "$web_lines"
+
+  case "$fmt" in
+    apache)
+      grep -E '^\s*[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\s' "$f" 2>/dev/null > "$web_lines" || true
+      ;;
+    *)
+      grep -E '"message"|"_raw"|"uri"|"request"|"user_agent"' "$f" 2>/dev/null > "$web_lines" || true
+      ;;
+  esac
+
+  if [[ ! -s "$web_lines" ]]; then
+    check_result_none "Web attack indicators"
+    return
+  fi
+
+  report_check_header "Web attack indicators"
+
+  local total_requests status_404 status_403 status_401 status_5xx
+  local status_available=0
+  total_requests=$(grep -c . "$web_lines" 2>/dev/null || true)
+  [[ -z "$total_requests" || ! "$total_requests" =~ ^[0-9]+$ ]] && total_requests=0
+  status_404=0
+  status_403=0
+  status_401=0
+  status_5xx=0
+
+  if [[ "$fmt" == "apache" ]]; then
+    status_available=1
+    status_404=$(grep -cE '" 404 ' "$web_lines" 2>/dev/null || true)
+    status_403=$(grep -cE '" 403 ' "$web_lines" 2>/dev/null || true)
+    status_401=$(grep -cE '" 401 ' "$web_lines" 2>/dev/null || true)
+    status_5xx=$(grep -cE '" 5[0-9][0-9] ' "$web_lines" 2>/dev/null || true)
+  elif grep -qE '"status"[[:space:]]*:' "$web_lines" 2>/dev/null; then
+    status_available=1
+    status_404=$(grep -cE '"status"[[:space:]]*:[[:space:]]*"?404' "$web_lines" 2>/dev/null || true)
+    status_403=$(grep -cE '"status"[[:space:]]*:[[:space:]]*"?403' "$web_lines" 2>/dev/null || true)
+    status_401=$(grep -cE '"status"[[:space:]]*:[[:space:]]*"?401' "$web_lines" 2>/dev/null || true)
+    status_5xx=$(grep -cE '"status"[[:space:]]*:[[:space:]]*"?5[0-9][0-9]' "$web_lines" 2>/dev/null || true)
+  fi
+
+  [[ -z "$status_404" || ! "$status_404" =~ ^[0-9]+$ ]] && status_404=0
+  [[ -z "$status_403" || ! "$status_403" =~ ^[0-9]+$ ]] && status_403=0
+  [[ -z "$status_401" || ! "$status_401" =~ ^[0-9]+$ ]] && status_401=0
+  [[ -z "$status_5xx" || ! "$status_5xx" =~ ^[0-9]+$ ]] && status_5xx=0
+
+  if (( status_available )); then
+    log_value "404 responses" "$status_404"
+    log_value "403 responses" "$status_403"
+    log_value "401 responses" "$status_401"
+    log_value "5xx responses" "$status_5xx"
+  fi
+  log_value "Total web requests" "$total_requests"
+
+  local -A web_patterns=(
+    [CMD_INJECTION]=';[[:space:]]*(cat|ls|id|whoami|uname|curl|wget|nc|bash|sh)|[$][(]|`|[|][[:space:]]*(sh|bash)|%3bcat'
+    [XSS]='<script|javascript:|on(error|load|click)[[:space:]]*=|%3cscript'
+    [SQLI]="'[[:space:]]*(or|and)[[:space:]]+[0-9]+[[:space:]]*=[[:space:]]*[0-9]+|union[[:space:]]+select|sleep[(]|benchmark[(]|sqlmap"
+    [TRAVERSAL]='[.][.]/|%2e%2e|%2fetc%2fpasswd'
+    [EXPLOIT_PATH]='/\.env|/wp-login[.]php|/wp-admin/|/phpmyadmin|/actuator/|/\.git/|/cgi-bin/'
+    [SUSPICIOUS_DOWNLOAD]='\.(sh|exe|bin|jsp|php|asp|aspx|war|dll|msi|ps1)([?"]|[[:space:]]|$)'
+    [SCANNER_UA]='(nikto|sqlmap|nmap|masscan|gobuster|dirb|acunetix|nessus|wpscan|hydra)'
+  )
+  local -A web_counts=()
+  local group c sig_groups=0
+  for group in CMD_INJECTION XSS SQLI TRAVERSAL EXPLOIT_PATH SUSPICIOUS_DOWNLOAD SCANNER_UA; do
+    c=$(grep -ciE "${web_patterns[$group]}" "$web_lines" 2>/dev/null || true)
+    [[ -z "$c" || ! "$c" =~ ^[0-9]+$ ]] && c=0
+    web_counts[$group]=$c
+    if (( c > 0 )); then
+      sig_groups=$((sig_groups + 1))
+    fi
+  done
+
+  local unique_ips=0
+  unique_ips=$(grep -oE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' "$web_lines" 2>/dev/null | sort -u | wc -l || true)
+  [[ -z "$unique_ips" || ! "$unique_ips" =~ ^[0-9]+$ ]] && unique_ips=0
+
+  local status_fired=0
+  if declare -F RULE_WEB_STATUS_SPIKE >/dev/null 2>&1; then
+    if RULE_WEB_STATUS_SPIKE "$total_requests" "$status_404" "$status_5xx" "$unique_ips"; then
+      status_fired=1
+    fi
+  fi
+
+  if (( sig_groups == 0 && status_fired == 0 )); then
+    check_result_none "Web attack indicators"
+    return
+  fi
+
+  local -a ev=()
+  local samples ips
+
+  if (( status_fired )); then
+    ips=$(grep -oE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' "$web_lines" 2>/dev/null | sort | uniq -c | sort -rn | head -5 | awk '{print $2}' | tr '\n' ' ' | sed 's/ *$//')
+    ev=()
+    ev+=(--evidence "Status spike: 404=$status_404 5xx=$status_5xx of $total_requests requests")
+    [[ -n "$ips" ]] && ev+=(--evidence "Top source IPs: $ips")
+    if [[ "$MODE" == "deep" ]]; then
+      while IFS= read -r samples; do
+        [[ -z "$samples" ]] && continue
+        ev+=(--evidence "Sample: $(printf '%s' "$samples" | cut -c1-200)")
+      done < <(head -5 "$web_lines")
+    fi
+    finding_detailed \
+      "${RULE_WEB_STATUS_SPIKE_SEVERITY:-POTENTIAL}" \
+      "$CATEGORY_INITIAL_ACCESS" \
+      "Abnormal web error-status volume" \
+      "$f" \
+      "$status_404 404 responses and $status_5xx 5xx responses out of $total_requests web requests — a volume consistent with scanning, forced browsing, or application probing." \
+      "${RULE_WEB_STATUS_SPIKE_CONFIDENCE:-MEDIUM}" \
+      "${ev[@]}" \
+      --recommend "Identify the source IP and requested paths" \
+      --recommend "Correlate with scanner and injection indicators" \
+      --recommend "Check for successful requests from the same source" \
+      --recommend "Review upstream application logs for the same period"
+  fi
+
+  local group_lines hit_ips title assessment
+  for group in CMD_INJECTION XSS SQLI SUSPICIOUS_DOWNLOAD; do
+    c=${web_counts[$group]}
+    if (( c == 0 )); then
+      continue
+    fi
+    if ! declare -F RULE_WEB_INJECTION_SIGNATURE >/dev/null 2>&1; then
+      continue
+    fi
+    RULE_WEB_INJECTION_SIGNATURE "$c" || continue
+
+    group_lines=$(grep -iE "${web_patterns[$group]}" "$web_lines" 2>/dev/null || true)
+    hit_ips=$(printf '%s\n' "$group_lines" | grep -oE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' 2>/dev/null | sort | uniq -c | sort -rn | head -5 | awk '{print $2}' | tr '\n' ' ' | sed 's/ *$//')
+    ev=()
+    ev+=(--evidence "Signature group: $group")
+    ev+=(--evidence "Hits: $c")
+    [[ -n "$hit_ips" ]] && ev+=(--evidence "Top source IPs: $hit_ips")
+    if [[ "$MODE" == "deep" ]]; then
+      while IFS= read -r samples; do
+        [[ -z "$samples" ]] && continue
+        ev+=(--evidence "Sample: $(printf '%s' "$samples" | cut -c1-200)")
+      done < <(printf '%s\n' "$group_lines" | head -5)
+    fi
+
+    case "$group" in
+      CMD_INJECTION)
+        title="Potential command injection pattern in web requests"
+        assessment="$c web request(s) contain shell command injection patterns — a potential indicator, not proof of execution."
+        ;;
+      XSS)
+        title="Potential XSS pattern in web requests"
+        assessment="$c web request(s) contain cross-site scripting patterns — a potential indicator, not proof of exploitation."
+        ;;
+      SQLI)
+        title="Potential SQL injection pattern in web requests"
+        assessment="$c web request(s) contain SQL injection patterns — a potential indicator, not proof of exploitation."
+        ;;
+      SUSPICIOUS_DOWNLOAD)
+        title="Suspicious executable/script fetched over HTTP"
+        assessment="$c web request(s) reference executable or script file extensions — potential malware staging or dropper retrieval."
+        ;;
+    esac
+
+    if [[ "$group" == "SUSPICIOUS_DOWNLOAD" ]]; then
+      finding_detailed \
+        "${RULE_WEB_INJECTION_SIGNATURE_SEVERITY:-HIGH}" \
+        "$CATEGORY_EXECUTION" \
+        "$title" \
+        "$f" \
+        "$assessment" \
+        "${RULE_WEB_INJECTION_SIGNATURE_CONFIDENCE:-HIGH}" \
+        "${ev[@]}" \
+        --recommend "Hash and inspect any downloaded artifact" \
+        --recommend "Check the endpoint process tree for execution of the fetched file" \
+        --recommend "Review the web server and application logs for the same request" \
+        --recommend "Identify the source IP"
+    else
+      finding_detailed \
+        "${RULE_WEB_INJECTION_SIGNATURE_SEVERITY:-HIGH}" \
+        "$CATEGORY_EXECUTION" \
+        "$title" \
+        "$f" \
+        "$assessment" \
+        "${RULE_WEB_INJECTION_SIGNATURE_CONFIDENCE:-HIGH}" \
+        "${ev[@]}" \
+        --recommend "Review the full request and response" \
+        --recommend "Validate against WAF logs" \
+        --recommend "Check upstream application logs for successful execution" \
+        --recommend "Identify the source IP"
+    fi
+  done
+
+  for group in TRAVERSAL EXPLOIT_PATH; do
+    c=${web_counts[$group]}
+    if (( c == 0 )); then
+      continue
+    fi
+    if ! declare -F RULE_WEB_EXPLOIT_PATH >/dev/null 2>&1; then
+      continue
+    fi
+    RULE_WEB_EXPLOIT_PATH "$c" || continue
+
+    group_lines=$(grep -iE "${web_patterns[$group]}" "$web_lines" 2>/dev/null || true)
+    hit_ips=$(printf '%s\n' "$group_lines" | grep -oE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' 2>/dev/null | sort | uniq -c | sort -rn | head -5 | awk '{print $2}' | tr '\n' ' ' | sed 's/ *$//')
+    ev=()
+    ev+=(--evidence "Signature group: $group")
+    ev+=(--evidence "Hits: $c")
+    [[ -n "$hit_ips" ]] && ev+=(--evidence "Top source IPs: $hit_ips")
+    if [[ "$MODE" == "deep" ]]; then
+      while IFS= read -r samples; do
+        [[ -z "$samples" ]] && continue
+        ev+=(--evidence "Sample: $(printf '%s' "$samples" | cut -c1-200)")
+      done < <(printf '%s\n' "$group_lines" | head -5)
+    fi
+
+    case "$group" in
+      TRAVERSAL)
+        title="Potential path traversal pattern in web requests"
+        assessment="$c web request(s) contain directory traversal sequences — a potential indicator, not proof of file disclosure."
+        ;;
+      EXPLOIT_PATH)
+        title="Request for known exploit path"
+        assessment="$c web request(s) reference well-known exploit or sensitive paths — a potential indicator of attempted initial access."
+        ;;
+    esac
+
+    finding_detailed \
+      "${RULE_WEB_EXPLOIT_PATH_SEVERITY:-HIGH}" \
+      "$CATEGORY_INITIAL_ACCESS" \
+      "$title" \
+      "$f" \
+      "$assessment" \
+      "${RULE_WEB_EXPLOIT_PATH_CONFIDENCE:-HIGH}" \
+      "${ev[@]}" \
+      --recommend "Verify whether the requested path exists or is exposed" \
+      --recommend "Check the response status and body for the request" \
+      --recommend "Review file changes on the host" \
+      --recommend "Identify the source IP"
+  done
+
+  c=${web_counts[SCANNER_UA]}
+  if (( c > 0 )) && declare -F RULE_WEB_SCAN_PATTERN >/dev/null 2>&1; then
+    if RULE_WEB_SCAN_PATTERN "$c" "$sig_groups"; then
+      group_lines=$(grep -iE "${web_patterns[SCANNER_UA]}" "$web_lines" 2>/dev/null || true)
+      hit_ips=$(printf '%s\n' "$group_lines" | grep -oE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' 2>/dev/null | sort | uniq -c | sort -rn | head -5 | awk '{print $2}' | tr '\n' ' ' | sed 's/ *$//')
+      ev=()
+      ev+=(--evidence "Signature group: SCANNER_UA")
+      ev+=(--evidence "Hits: $c")
+      [[ -n "$hit_ips" ]] && ev+=(--evidence "Top source IPs: $hit_ips")
+      if [[ "$MODE" == "deep" ]]; then
+        while IFS= read -r samples; do
+          [[ -z "$samples" ]] && continue
+          ev+=(--evidence "Sample: $(printf '%s' "$samples" | cut -c1-200)")
+        done < <(printf '%s\n' "$group_lines" | head -5)
+      fi
+      finding_detailed \
+        "${RULE_WEB_SCAN_PATTERN_SEVERITY:-POTENTIAL}" \
+        "$CATEGORY_RECONNAISSANCE" \
+        "Web vulnerability scanner or probe user-agent" \
+        "$f" \
+        "$c web request(s) used a user-agent associated with vulnerability scanners or probing tools." \
+        "${RULE_WEB_SCAN_PATTERN_CONFIDENCE:-MEDIUM}" \
+        "${ev[@]}" \
+        --recommend "Identify the source IP" \
+        --recommend "Check for follow-on exploitation attempts" \
+        --recommend "Consider rate-limiting the source"
+    fi
+  fi
 }
 
 # ─── Timestamp range (best-effort, format-aware) ────────────────────────────
@@ -369,6 +674,9 @@ _logs_deep() {
 
   # ─── IP clustering (reconnaissance) ───────────────────────────────────────
   _logs_deep_ip_cluster "$f" "$work" "$fmt"
+
+  # ─── Web access-log attack indicators ─────────────────────────────────────
+  _logs_web_attack_indicators "$f" "$work" "$fmt"
 
   # ─── Command extraction ────────────────────────────────────────────────────
   _logs_deep_cmdline "$f" "$work" "$fmt"

@@ -58,11 +58,11 @@ RULE_SERVICE_TAMPERING_CONFIDENCE="HIGH"
 RULE_SENSITIVE_FILE_ACCESS() {
   local accessed_path="$1"
   case "$accessed_path" in
-    */etc/shadow|*/etc/passwd|*/etc/sudoers|*/etc/group|*/etc/security/*|
-    */SAM|*/SECURITY|*/SYSTEM|*/NTDS.dit|
-    */.env|*/.aws/credentials|*/wp-config.php|*/web.config|
-    */database.yml|*/application.properties|*/settings.py|
-    */id_rsa|*/id_ed25519|*/id_dsa|*/id_ecdsa|
+    */etc/shadow|*/etc/passwd|*/etc/sudoers|*/etc/group|*/etc/security/*|\
+    */SAM|*/SECURITY|*/SYSTEM|*/NTDS.dit|\
+    */.env|*/.aws/credentials|*/wp-config.php|*/web.config|\
+    */database.yml|*/application.properties|*/settings.py|\
+    */id_rsa|*/id_ed25519|*/id_dsa|*/id_ecdsa|\
     */pg_hba.conf)
     return 0 ;;
   esac
@@ -73,3 +73,66 @@ RULE_SENSITIVE_FILE_ACCESS_CATEGORY="COLLECTION"
 RULE_SENSITIVE_FILE_ACCESS_TITLE="Sensitive file access logged"
 RULE_SENSITIVE_FILE_ACCESS_ASSESSMENT="A log entry records access to a sensitive system or credential file — this may indicate credential harvesting, reconnaissance, or data collection activity."
 RULE_SENSITIVE_FILE_ACCESS_CONFIDENCE="HIGH"
+RULE_WEB_STATUS_SPIKE() {
+  local total_requests="$1"
+  local count_404="$2"
+  local count_5xx="$3"
+  local unique_ips="$4"
+  : "$unique_ips"
+  [[ "$total_requests" =~ ^[0-9]+$ ]] || return 1
+  [[ "$total_requests" -gt 0 ]] || return 1
+  [[ "$count_404" =~ ^[0-9]+$ ]] || count_404=0
+  [[ "$count_5xx" =~ ^[0-9]+$ ]] || count_5xx=0
+  local pct_404=$(( count_404 * 100 / total_requests ))
+  local pct_5xx=$(( count_5xx * 100 / total_requests ))
+  if [[ "$count_404" -ge 20 && "$pct_404" -ge 30 ]]; then
+    return 0
+  fi
+  if [[ "$count_5xx" -ge 10 && "$pct_5xx" -ge 10 ]]; then
+    return 0
+  fi
+  return 1
+}
+RULE_WEB_STATUS_SPIKE_SEVERITY="POTENTIAL"
+RULE_WEB_STATUS_SPIKE_CATEGORY="INITIAL_ACCESS"
+RULE_WEB_STATUS_SPIKE_TITLE="Abnormal web error-status volume"
+RULE_WEB_STATUS_SPIKE_ASSESSMENT="A high proportion of 404 or 5xx responses was observed in web access logs — consistent with scanning, forced browsing, or application probing."
+RULE_WEB_STATUS_SPIKE_CONFIDENCE="MEDIUM"
+
+RULE_WEB_INJECTION_SIGNATURE() {
+  local hit_count="$1"
+  [[ "$hit_count" =~ ^[0-9]+$ ]] || return 1
+  [[ "$hit_count" -ge 1 ]]
+}
+RULE_WEB_INJECTION_SIGNATURE_SEVERITY="HIGH"
+RULE_WEB_INJECTION_SIGNATURE_CATEGORY="EXECUTION"
+RULE_WEB_INJECTION_SIGNATURE_TITLE="Potential web injection signature"
+RULE_WEB_INJECTION_SIGNATURE_ASSESSMENT="Web requests contain command injection, XSS, or SQL injection patterns — a potential indicator, not proof of successful exploitation."
+RULE_WEB_INJECTION_SIGNATURE_CONFIDENCE="HIGH"
+
+RULE_WEB_EXPLOIT_PATH() {
+  local hit_count="$1"
+  [[ "$hit_count" =~ ^[0-9]+$ ]] || return 1
+  [[ "$hit_count" -ge 1 ]]
+}
+RULE_WEB_EXPLOIT_PATH_SEVERITY="HIGH"
+RULE_WEB_EXPLOIT_PATH_CATEGORY="INITIAL_ACCESS"
+RULE_WEB_EXPLOIT_PATH_TITLE="Request for known exploit path"
+RULE_WEB_EXPLOIT_PATH_ASSESSMENT="Web requests reference path traversal sequences or well-known exploit paths — a potential indicator of attempted initial access."
+RULE_WEB_EXPLOIT_PATH_CONFIDENCE="HIGH"
+
+RULE_WEB_SCAN_PATTERN() {
+  local scanner_hits="$1"
+  local sig_groups="$2"
+  [[ "$scanner_hits" =~ ^[0-9]+$ ]] || scanner_hits=0
+  [[ "$sig_groups" =~ ^[0-9]+$ ]] || sig_groups=0
+  if [[ "$scanner_hits" -ge 3 || "$sig_groups" -ge 2 ]]; then
+    return 0
+  fi
+  return 1
+}
+RULE_WEB_SCAN_PATTERN_SEVERITY="POTENTIAL"
+RULE_WEB_SCAN_PATTERN_CATEGORY="RECONNAISSANCE"
+RULE_WEB_SCAN_PATTERN_TITLE="Web vulnerability scanner or probe user-agent"
+RULE_WEB_SCAN_PATTERN_ASSESSMENT="Multiple scanner user-agent hits or several distinct attack-signature groups were observed — consistent with automated vulnerability scanning or probing."
+RULE_WEB_SCAN_PATTERN_CONFIDENCE="MEDIUM"

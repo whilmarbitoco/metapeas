@@ -258,7 +258,7 @@ _ntfs_check_usn() {
 _ntfs_check_logfile() {
   local f="$1" work="$2"
 
-  report_check_header "NTFS $LogFile examination"
+  report_check_header "NTFS \$LogFile examination"
 
   if ! cmd_exists fls || ! cmd_exists icat; then
     return
@@ -272,8 +272,8 @@ _ntfs_check_logfile() {
   local logfile_data
   logfile_data=$(icat "$f" "$logfile_inode" 2>/dev/null)
   if [[ -z "$logfile_data" ]] || [[ ${#logfile_data} -lt 512 ]]; then
-    log_dim "  $LogFile not accessible or too small to parse"
-    check_result_none "NTFS $LogFile"
+    log_dim "  \$LogFile not accessible or too small to parse"
+    check_result_none "NTFS \$LogFile"
     return
   fi
 

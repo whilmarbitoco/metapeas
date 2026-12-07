@@ -266,4 +266,51 @@ assert_contains "$out" "auth.log" "auth.log found in multi-file scan"
 assert_contains "$out" "access.log" "access.log found in multi-file scan"
 echo "    ✓ directory with multiple log types processed"
 
+echo ""
+echo "  ── Test L19: web access-log attack indicators ──"
+mkdir -p "$TMP/webattack"
+{
+  for n in $(seq 1 25); do
+    printf '203.0.113.9 - - [17/Sep/2026:10:%02d:00 +0800] "GET /admin-%d HTTP/1.1" 404 320 "-" "Mozilla/5.0"\n' "$((n % 60))" "$n"
+  done
+  for n in $(seq 1 12); do
+    printf '203.0.113.9 - - [17/Sep/2026:10:%02d:00 +0800] "GET /broken-%d HTTP/1.1" 500 128 "-" "Mozilla/5.0"\n' "$((n % 60))" "$n"
+  done
+  cat << 'EOF'
+203.0.113.9 - - [17/Sep/2026:10:20:00 +0800] "GET /search?q=test;cat%20/etc/passwd HTTP/1.1" 200 512 "-" "Mozilla/5.0"
+203.0.113.9 - - [17/Sep/2026:10:20:01 +0800] "GET /search?q=%3Cscript%3Ealert(1)%3C/script%3E HTTP/1.1" 200 512 "-" "Mozilla/5.0"
+203.0.113.9 - - [17/Sep/2026:10:20:02 +0800] "GET /item?id=1%27%20union%20select%20password%20from%20users HTTP/1.1" 200 512 "-" "Mozilla/5.0"
+203.0.113.9 - - [17/Sep/2026:10:20:03 +0800] "GET /download?file=../../etc/passwd HTTP/1.1" 200 512 "-" "Mozilla/5.0"
+203.0.113.9 - - [17/Sep/2026:10:20:04 +0800] "GET /.env HTTP/1.1" 200 512 "-" "Mozilla/5.0"
+203.0.113.9 - - [17/Sep/2026:10:20:05 +0800] "GET /wp-login.php HTTP/1.1" 200 512 "-" "sqlmap/1.8#stable"
+203.0.113.9 - - [17/Sep/2026:10:20:06 +0800] "GET /tmp/payload.sh HTTP/1.1" 200 512 "-" "Mozilla/5.0"
+EOF
+} > "$TMP/webattack/access.log"
+out=$("$ROOT/metapeas" --no-color "$TMP/webattack/access.log" 2>&1)
+ec=$?
+assert_exit_code 0 $ec "web attack log scan exits 0"
+assert_contains "$out" "Web attack indicators" "web attack section rendered"
+assert_contains "$out" "Abnormal web error-status volume" "status spike flagged"
+assert_contains "$out" "Potential command injection" "command injection flagged"
+assert_contains "$out" "Potential XSS pattern" "XSS flagged"
+assert_contains "$out" "Potential SQL injection" "SQLi flagged"
+assert_contains "$out" "Potential path traversal" "path traversal flagged"
+assert_contains "$out" "Request for known exploit path" "exploit path flagged"
+assert_contains "$out" "Suspicious executable/script fetched over HTTP" "suspicious download flagged"
+assert_contains "$out" "Web vulnerability scanner or probe" "scanner user-agent flagged"
+echo "    ✓ web attack indicators detected in access log"
+
+echo ""
+echo "  ── Test L20: clean web log produces no attack findings ──"
+mkdir -p "$TMP/webclean"
+printf '192.0.2.10 - - [17/Sep/2026:11:00:00 +0800] "GET /index.html HTTP/1.1" 200 1024 "-" "Mozilla/5.0"\n' > "$TMP/webclean/access.log"
+printf '192.0.2.10 - - [17/Sep/2026:11:00:01 +0800] "GET /about.html HTTP/1.1" 200 2048 "-" "Mozilla/5.0"\n' >> "$TMP/webclean/access.log"
+out=$("$ROOT/metapeas" --no-color "$TMP/webclean/access.log" 2>&1)
+ec=$?
+assert_exit_code 0 $ec "clean web log scan exits 0"
+assert_not_contains "$out" "Potential command injection" "clean log has no injection finding"
+assert_not_contains "$out" "Web vulnerability scanner or probe" "clean log has no scanner finding"
+assert_not_contains "$out" "Abnormal web error-status volume" "clean log has no status spike finding"
+echo "    ✓ clean web log produces no attack findings"
+
 test_suite_end

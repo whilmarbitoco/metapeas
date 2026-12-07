@@ -400,12 +400,14 @@ _pcap_check_dns() {
   # ── Subdomain heuristics for tunneling context ────────────────────────────
   local entropy_report="$work/domain_entropy.tsv"
   : > "$entropy_report"
-  awk -F'\t' '{print $3}' "$dns_file" | sort -u | while IFS= read -r domain; do
+  awk -F'\t' '{print $3}' "$dns_file" | sort -u | head -n "${PCAP_MAX_DNS_DOMAINS:-100}" | while IFS= read -r domain; do
     [[ -z "$domain" ]] && continue
     local clean="${domain%.}"
     local maxle=0 le label
     local nlabels
     nlabels=$(printf '%s' "$clean" | tr '.' '\n' | wc -l)
+    [[ -z "$nlabels" || ! "$nlabels" =~ ^[0-9]+$ ]] && nlabels=0
+    (( nlabels > ${PCAP_MAX_DNS_LABELS:-8} )) && nlabels=${PCAP_MAX_DNS_LABELS:-8}
     for ((i=1; i<=nlabels; i++)); do
       label=$(printf '%s' "$clean" | cut -d. -f"$i")
       le=$(label_entropy "$label")

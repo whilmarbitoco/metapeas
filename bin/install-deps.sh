@@ -52,7 +52,7 @@ if ! have pipx && have pip3; then
 fi
 
 echo "=== Installing Python tools via pipx ==="
-for spec in "volatility3:vol" "oletools:oleid"; do
+for spec in "oletools:oleid"; do
   pkg="${spec%%:*}"; bin="${spec##*:}"
   if have "$bin"; then
     echo "$bin already present"
@@ -63,15 +63,10 @@ for spec in "volatility3:vol" "oletools:oleid"; do
   fi
 done
 
-# Volatility plugin deps: pycryptodome (hashdump/lsadump/cachedump) and
-# yara-x (yarascan/malfind). Without these, `vol -h` reports plugins that
-# could not be loaded and those checks silently produce no output.
-if have vol && have pipx; then
-  if pipx runpip volatility3 install pycryptodome yara-x >/dev/null 2>&1; then
-    echo "volatility3 optional modules (pycryptodome, yara-x) present"
-  else
-    echo "WARNING: could not install volatility3 optional modules (pycryptodome, yara-x)"
-  fi
+# Volatility 3 has a dedicated installer (full extra, binary validation).
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+if ! bash "$ROOT/bin/install-volatility3.sh"; then
+  echo "WARNING: Volatility 3 installation failed; continuing without it"
 fi
 
 echo "=== Installing zsteg via gem ==="

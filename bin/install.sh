@@ -26,6 +26,11 @@ install -m 0755 "$ROOT/metapeas" "$prefix/bin/metapeas"
 # Install libraries
 install -m 0644 "$ROOT/lib/"*.sh "$prefix/share/metapeas/lib/"
 
+# Install shipped configuration (if present)
+if [[ -f "$ROOT/metapeas.conf" ]]; then
+  install -m 0644 "$ROOT/metapeas.conf" "$prefix/share/metapeas/metapeas.conf"
+fi
+
 # Install banner
 install -m 0644 "$ROOT/banner.sh" "$prefix/share/metapeas/banner.sh"
 

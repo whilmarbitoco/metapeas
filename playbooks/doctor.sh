@@ -116,9 +116,9 @@ _DOP_add pdftotext        document "PDF text extraction"                        
 _DOP_add oleid            document "OLE/Office malware triage"                                   "pipx: oletools | install-deps.sh"
 
 # Memory
-_DOP_add vol              memory   "Volatility 3 forensics (processes, malfind, cmdscan)"       "pipx: volatility3 | install-deps.sh"
-_DOP_add volatility3     memory   "Volatility 3 (alternative binary name)"                      "pipx: volatility3 | install-deps.sh"
-_DOP_add volatility       memory   "Volatility 3 (legacy binary name)"                           "pipx: volatility3 | install-deps.sh"
+_DOP_add vol              memory   "Volatility 3 forensics (processes, malfind, cmdscan)"       "pipx: volatility3[full] | bin/install-volatility3.sh"
+_DOP_add volatility3     memory   "Volatility 3 (alternative binary name)"                      "pipx: volatility3[full] | bin/install-volatility3.sh"
+_DOP_add volatility       memory   "Volatility 3 (legacy binary name)"                           "pipx: volatility3[full] | bin/install-volatility3.sh"
 
 # Logs / EVTX
 _DOP_add evtx_dump        evtx    "Windows Event Log XML export (Rust parser)"                   "github release download | install-deps.sh"
