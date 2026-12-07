@@ -62,6 +62,27 @@ artifact_type() {
     fi
   fi
 
+  # Content-first override: a disk/memory extension on an unknown-magic,
+  # text-like file is really text (renamed log/script), not an image. Bounded
+  # to <=10MB so large images keep extension routing; real disk/memory images
+  # have recognized magic or a low printable ratio and are unaffected. The
+  # magic-based refinements above take precedence.
+  if [[ -z "$refined" ]] && [[ "$magic_type" == *UNKNOWN* || -z "$magic_type" ]] && \
+     { [[ "$ext_type" == "disk" ]] || [[ "$ext_type" == "memory" ]]; }; then
+    local fsize
+    fsize=$(size_bytes "$f")
+    if [[ "$fsize" =~ ^[0-9]+$ ]] && (( fsize <= 10485760 )); then
+      local content pr
+      # Replace NUL bytes (which command substitution would drop) with a
+      # non-printable byte so the ratio still reflects the true file bytes.
+      content=$(LC_ALL=C tr '\000' '\001' < "$f" 2>/dev/null || true)
+      pr=$(printable_ratio "$content")
+      if awk -v p="$pr" 'BEGIN { exit !(p >= 0.80) }'; then
+        refined="text"
+      fi
+    fi
+  fi
+
   # Cross-validate and determine agreed type
   if [[ -n "$refined" ]]; then
     agreed_type="$refined"

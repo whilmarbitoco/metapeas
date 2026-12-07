@@ -9,6 +9,7 @@ playbook_disk() {
   local f="$1"
   local work="$TMPROOT/disk-$RANDOM"
   mkdir -p "$work"
+  _DISK_RAW_JUICY_DONE=0
 
   playbook_header "DISK / FILESYSTEM"
 
@@ -57,6 +58,21 @@ playbook_disk() {
 
   # ─── Step 10: Dispatch to Filesystem-Specific Playbooks ───────────────
   _disk_dispatch_filesystem "$f" "$work"
+}
+
+# ─── Raw-image juicy fallback ───────────────────────────────────────────────
+# When TSK recovery yields no files (tools missing or nothing recovered), run
+# the base juicy scan directly on the raw image so the disk module never
+# silently no-ops. Once per artifact.
+_disk_juicy_raw_fallback() {
+  local f="$1"
+  (( JUICY_SCAN )) || return 0
+  (( ${_DISK_RAW_JUICY_DONE:-0} )) && return 0
+  _DISK_RAW_JUICY_DONE=1
+  if declare -F juicy_scan >/dev/null 2>&1; then
+    log_dim "  No recovered files scanned — running base juicy scan on raw image"
+    juicy_scan "$f" "disk"
+  fi
 }
 
 # ─── Format Check ───────────────────────────────────────────────────────────
@@ -359,8 +375,10 @@ _disk_hunt_deleted_content() {
   local f="$1" work="$2" sectors="${3:-}"
 
   (( JUICY_SCAN )) || return 0
-  command -v icat >/dev/null 2>&1 || return 0
-  command -v tsk_recover >/dev/null 2>&1 || return 0
+  if ! command -v icat >/dev/null 2>&1 || ! command -v tsk_recover >/dev/null 2>&1; then
+    _disk_juicy_raw_fallback "$f"
+    return 0
+  fi
 
   report_check_header "Deleted content juicy analysis"
 
@@ -373,6 +391,7 @@ _disk_hunt_deleted_content() {
   if (( rec_count == 0 )); then
     rm -rf "$rec_dir"
     check_result_none "Recoverable deleted content"
+    _disk_juicy_raw_fallback "$f"
     return
   fi
   log_value "Deleted files recovered" "$rec_count"
@@ -421,8 +440,10 @@ _disk_check_juicy_filesystem() {
   local f="$1" work="$2"
 
   (( JUICY_SCAN )) || return 0
-  cmd_exists fls || return 0
-  cmd_exists icat || return 0
+  if ! cmd_exists fls || ! cmd_exists icat; then
+    _disk_juicy_raw_fallback "$f"
+    return 0
+  fi
 
   report_check_header "Filesystem-wide juicy string scan"
 
@@ -435,6 +456,7 @@ _disk_check_juicy_filesystem() {
 
   if (( total_entries == 0 )); then
     check_result_none "Filesystem juicy scan"
+    _disk_juicy_raw_fallback "$f"
     return
   fi
 
@@ -506,6 +528,11 @@ _disk_check_juicy_filesystem() {
     juicy_scan "$extract_tmp" "filesystem"
     rm -f "$extract_tmp"
   done < "$fls_out"
+
+  # No filesystem entries could be extracted/scanned — fall back to raw bytes.
+  if (( scanned == 0 )); then
+    _disk_juicy_raw_fallback "$f"
+  fi
 
   # Summary finding
   local delta=$((FINDINGS - before))

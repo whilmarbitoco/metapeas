@@ -82,6 +82,30 @@ probe_tools_available() {
   done
 }
 
+# ─── Coverage Reporting ─────────────────────────────────────────────────────
+# Comma-separated list of probed tools that are unavailable (empty if none).
+_coverage_missing_tools() {
+  local tool out=""
+  for tool in "${TOOL_LIST[@]}"; do
+    [[ -n "${TOOL_AVAILABLE[$tool]:-}" ]] && continue
+    out="${out:+$out, }$tool"
+  done
+  printf '%s' "$out"
+}
+
+# coverage_summary — prints the coverage line block used in the SUMMARY section.
+# Distinguishes "0 findings" from "0 checks ran": if any probed tool is missing,
+# the run was degraded. Callable by tests with TOOL_AVAILABLE preset.
+coverage_summary() {
+  local missing
+  missing=$(_coverage_missing_tools)
+  if [[ -n "$missing" ]]; then
+    printf 'Coverage: DEGRADED — missing: %s\n' "$missing"
+  else
+    printf 'Coverage: full — all probed tools available\n'
+  fi
+}
+
 check_tool() {
   local tool="$1"
   if ! cmd_exists "$tool"; then
@@ -494,8 +518,13 @@ finish_runtime() {
     printf ']' >> "$REPORT_JSON"
 
     # Emit summary
-    printf ',"summary":{"findings":%d,"high":%d,"potential":%d,"interesting":%d,"normal":%d,"artifacts":%d}\n' \
-      "$FINDINGS" "$HIGH" "$POTENTIAL" "$INTERESTING" "$NORMAL" "$ARTIFACTS" >> "$REPORT_JSON"
+    local cov_missing cov_status cov_line
+    cov_missing=$(_coverage_missing_tools)
+    cov_line=$(coverage_summary)
+    if [[ -n "$cov_missing" ]]; then cov_status="degraded"; else cov_status="full"; fi
+    printf ',"summary":{"findings":%d,"high":%d,"potential":%d,"interesting":%d,"normal":%d,"artifacts":%d,"coverage":{"status":"%s","missing":%s,"message":%s}}\n' \
+      "$FINDINGS" "$HIGH" "$POTENTIAL" "$INTERESTING" "$NORMAL" "$ARTIFACTS" \
+      "$cov_status" "$(_json_escape "$cov_missing")" "$(_json_escape "$cov_line")" >> "$REPORT_JSON"
     printf '}\n' >> "$REPORT_JSON"
 
     info "JSON report: $REPORT_JSON"
@@ -507,6 +536,8 @@ finish_runtime() {
     log "    ${CLR_FINDING_P:-}${BOLD}Potential               : $POTENTIAL${RESET}"
     log "    ${CLR_FINDING_I:-}${BOLD}Interesting             : $INTERESTING${RESET}"
     log "    ${CLR_FINDING_N:-}${BOLD}Normal                  : $NORMAL${RESET}"
+    log ""
+    log "    $(coverage_summary)"
   fi
 }
 

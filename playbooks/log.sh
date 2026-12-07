@@ -790,7 +790,7 @@ _logs_deep_sudo() {
         [[ -z "$line" ]] && continue
         # Extract username (usually after "sudo:" or in the command field)
         local user
-        user=$(printf '%s' "$line" | grep -oE '(?:sudo:|user=)[^ ]+' 2>/dev/null | head -1 | sed 's/sudo://;s/user=//')
+        user=$(printf '%s' "$line" | grep -oE '(sudo:|user=)[^ ]+' 2>/dev/null | head -1 | sed 's/sudo://;s/user=//')
         [[ -z "$user" ]] && user=$(printf '%s' "$line" | awk '{for(i=1;i<=NF;i++) if($i ~ /^[a-zA-Z0-9_-]+$/ && $i != "sudo" && $i != "root") {print $i; exit}}')
         [[ -z "$user" ]] && user="unknown"
         RULE_SUDO_ABUSE "$user" "root" && hit=1 && break

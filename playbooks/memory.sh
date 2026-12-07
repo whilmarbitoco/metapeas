@@ -1120,6 +1120,12 @@ local f="$1"
   if [[ -z "$vol" ]]; then
     warn "Volatility 3 not found — memory analysis unavailable"
     warn "Install: pip3 install volatility3 or https://github.com/volatilityfoundation/volatility3"
+    # Recovery/parser unavailable: still run the base juicy scan on raw bytes
+    # so the memory module does not silently no-op.
+    if (( JUICY_SCAN )) && declare -F juicy_scan >/dev/null 2>&1; then
+      log_dim "  No memory plugins available — running base juicy scan on raw image"
+      juicy_scan "$f" "memory"
+    fi
     return
   fi
 
